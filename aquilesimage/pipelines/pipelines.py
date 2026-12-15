@@ -10,7 +10,7 @@ from aquilesimage.pipelines.image.glm import PipelineGLMImage
 from aquilesimage.pipelines.image.auto import AutoPipelineDiffusers, AutoPipelineI2IDiffusers
 from aquilesimage.pipelines.image.nucleus import PipelineNucelusImage
 from aquilesimage.pipelines.image.ernie import PipelineErnieImage
-from aquilesimage.pipelines.image.ideogram import PipelineIdeogram4
+from aquilesimage.pipelines.image.ideogram import PipelineIdeogram4, PipelineIdeogram46
 from aquilesimage.pipelines.image.gguf import PipelineGGUFAuto
 from aquilesimage.pipelines.image.krea2 import PipelineKrea2, PipelineKrea2LoRA
 from typing import Literal
@@ -111,6 +111,10 @@ class ModelPipelineInit:
             self.models.IDEOGRAM4
         ]
 
+        self.ideogram4_6 = [
+            self.models.IDEOGRAM4_6
+        ]
+
         self.krea2 = [
             self.models.KREA2TURBO,
             self.models.KREA2RAW
@@ -166,6 +170,8 @@ class ModelPipelineInit:
             self.pipeline = PipelineErnieImage(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
         elif self.model in self.ideogram4:
             self.pipeline = PipelineIdeogram4(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
+        elif self.model in self.ideogram4_6:
+            self.pipeline = PipelineIdeogram46(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
         elif self.model in self.krea2lora:
             krea_lora_scale = 1.0
             if self.load_lora:

@@ -80,6 +80,7 @@ EDIT_SUPPORTED_MODELS = frozenset([
     ImageModel.QWEN_IMAGE_EDIT_BASE, ImageModel.QWEN_IMAGE_EDIT_2511,
     ImageModel.QWEN_IMAGE_EDIT_2509, ImageModel.QWEN_IMAGE_2_1, ImageModel.FLUX_2_KLEIN_4B,
     ImageModel.FLUX_2_KLEIN_9B, ImageModel.GLM, ImageModel.FLUX_2_KLEIN_9B_KV,
+    ImageModel.IDEOGRAM4_6,
 ])
 
 VIDEO_MODELS = frozenset(VideoModels)
@@ -128,6 +129,10 @@ def parse_size(size: Optional[str]) -> tuple[int, int, str]:
     h, w = SIZE_MAP.get(size or "", (1024, 1024))
     canonical = size if size in SIZE_MAP else "1024x1024"
     return h, w, canonical
+
+
+def default_num_inference_steps() -> int:
+    return 12 if cfg.model_name == ImageModel.IDEOGRAM4_6 else 30
 
 
 def _request_base_url(request: Request) -> str:
@@ -541,13 +546,15 @@ async def create_image(input_r: CreateImageRequest, request: Request):
     submit_kwargs: dict[str, Any] = dict(
         prompt=input_r.prompt,
         height=h, width=w,
-        num_inference_steps=cfg.steps or 30,
+        num_inference_steps=cfg.steps or default_num_inference_steps(),
         device=None if cfg.dist_inference else (initializer.device if initializer else "cuda"),
         timeout=600.0,
         num_images_per_prompt=n,
         seed=cfg.seed,
     )
-    if input_r.model not in [ImageModel.FLUX_2_KLEIN_9B_KV, ImageModel.QWEN_IMAGE_2_1]:
+    if input_r.model not in [
+        ImageModel.FLUX_2_KLEIN_9B_KV, ImageModel.QWEN_IMAGE_2_1, ImageModel.IDEOGRAM4_6,
+    ]:
         submit_kwargs["guidance_scale"] = cfg.guidance_scale if cfg.guidance_scale is not None else 4
 
     await _acquire_inference_slot()
@@ -655,7 +662,7 @@ async def create_image_edit(
         prompt=prompt,
         image=image_to_use,
         height=h, width=w,
-        num_inference_steps=cfg.steps or 30,
+        num_inference_steps=cfg.steps or default_num_inference_steps(),
         device=None if cfg.dist_inference else (initializer.device if initializer else "cuda"),
         timeout=600.0,
         output_type="pil",
@@ -663,7 +670,9 @@ async def create_image_edit(
         use_glm=model == ImageModel.GLM,
         seed=cfg.seed,
     )
-    if model not in [ImageModel.FLUX_2_KLEIN_9B_KV, ImageModel.QWEN_IMAGE_2_1]:
+    if model not in [
+        ImageModel.FLUX_2_KLEIN_9B_KV, ImageModel.QWEN_IMAGE_2_1, ImageModel.IDEOGRAM4_6,
+    ]:
         submit_kwargs["guidance_scale"] = cfg.guidance_scale if cfg.guidance_scale is not None else gd
 
     skip_size = model == ImageModel.FLUX_1_KONTEXT_DEV
