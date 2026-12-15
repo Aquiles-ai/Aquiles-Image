@@ -153,6 +153,7 @@ The command is designed to run from an external cron, keeping cleanup logic out 
 - `baidu/ERNIE-Image`
 - `baidu/ERNIE-Image-Turbo`
 - `ideogram-ai/ideogram-4-nf4-diffusers`
+- `ideogram-ai/Ideogram-4.6-dev`
 - `krea/Krea-2-Turbo`
 - `krea/Krea-2-LoRA-retroanime`
 - `krea/Krea-2-LoRA-sunsetblur`
@@ -177,8 +178,11 @@ The command is designed to run from an external cron, keeping cleanup logic out 
 - `black-forest-labs/FLUX.2-klein-9B` - Supports multi-image editing. Maximum 10 input images.
 - `black-forest-labs/FLUX.2-klein-9b-kv` - Supports multi-image editing. Maximum 10 input images.
 - `zai-org/GLM-Image` - Supports multi-image editing. Maximum 5 input images. (This model is usually the slowest to execute in relative terms)
+- `ideogram-ai/Ideogram-4.6-dev` - Supports multi-image editing. Maximum 10 input images.
 
 > **\* Note on FLUX.2-dev**: Requires NVIDIA H200.
+
+> **Note on Ideogram 4.6**: Gated model; accept the license on Hugging Face and set `HF_TOKEN`. Requires `diffusers` from main and `transformers>=5.18.0`. Runs 12 steps without classifier-free guidance by default. Install `opencv-python-headless` to enable snapback on same-size edits.
 
 ### Text-to-Video and Image-to-Video (Only LTX-2/LTX-2.3/LTX-2.5 accept T2V and I2V, other models only accept T2V) (`/videos`)
 

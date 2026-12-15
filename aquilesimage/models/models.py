@@ -60,6 +60,8 @@ class ImageModel(str, Enum):
     
     IDEOGRAM4 = 'ideogram-ai/ideogram-4-nf4-diffusers'
 
+    IDEOGRAM4_6 = 'ideogram-ai/Ideogram-4.6-dev'
+
     KREA2TURBO = 'krea/Krea-2-Turbo'
 
     KREA2RETROANIME = 'krea/Krea-2-LoRA-retroanime'
@@ -124,6 +126,7 @@ class ImageModelHybrid(str, Enum):
     GLM = 'zai-org/GLM-Image'
     FLUX_2_KLEIN_9B_KV = 'black-forest-labs/FLUX.2-klein-9b-kv'
     QWEN_IMAGE_2_1 = 'Qwen/Qwen-Image-2.1'
+    IDEOGRAM4_6 = 'ideogram-ai/Ideogram-4.6-dev'
 
 class VideoModels(str, Enum):
     """I plan to have all of these models optimized for the Aquiles-Image runtime"""
