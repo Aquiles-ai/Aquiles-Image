@@ -19,25 +19,29 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, List, Literal, Optional
+from typing import Any, Literal, Optional
 
 import torch
 import torch.multiprocessing as mp
-from fastapi import (Depends, FastAPI, File, Form, HTTPException, Request,
-                     UploadFile)
+from fastapi import (Depends, FastAPI, HTTPException, Request)
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from PIL import Image as PILImage
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aquilesimage.auth import (ACCESS_TOKEN_EXPIRE_MINUTES, authenticate_user,
                                 create_access_token, get_current_user)
 from aquilesimage.configs import load_config_app, load_config_cli
 from aquilesimage.models import (CreateImageRequest, CreateVideoBody,
-                                  DeletedVideoResource, Image, ImageModel,
+                                  DeletedVideoResource, EditImageBodyJsonParam,
+                                  Image, ImageModel, ImageRefParam,
                                   ImagesResponse, ListModelsResponse, Model,
                                   ServerConfigs, VideoListResource, VideoModels, VideoQuality,
                                   VideoResource)
@@ -46,6 +50,13 @@ from aquilesimage.utils import (Utils, VideoTaskGeneration, build_image_url,
                                  create_dev_mode_response,
                                  create_dev_mode_video_response, getTypeModel,
                                  setup_colored_logger, verify_api_key, get_b_to_compile, total_to_compile)
+from aquilesimage.utils.errors import (api_error, format_validation_errors,
+                                        openai_error_response, status_message)
+from aquilesimage.utils.image_inputs import read_image_ref, validate_image_ref
+from aquilesimage.utils.model_identity import (normalize_model_name,
+                                                public_model_names,
+                                                resolve_requested_model,
+                                                validate_model_identity_config)
 
 
 DEV_MODE_IMAGE_URL = os.getenv("DEV_IMAGE_URL", "https://picsum.photos/1024/1024")
@@ -91,6 +102,8 @@ logger = setup_colored_logger("Aquiles-Image", logging.INFO)
 @dataclass
 class AppConfig:
     model_name: str = ""
+    model_reference_pipeline: Optional[str] = None
+    served_model_name: list[str] = field(default_factory=list)
     load_model: Optional[bool] = None
     auto_pipeline: Optional[bool] = None
     auto_type: Optional[str] = None
@@ -115,6 +128,10 @@ class AppConfig:
     inductor_cache_dir: Optional[str] = None
     hyperkernels_cache_key: Optional[str] = None
 
+    @property
+    def effective_model(self) -> str:
+        return self.model_reference_pipeline or self.model_name
+
 
 cfg = AppConfig()
 model_pipeline = None
@@ -132,13 +149,26 @@ def parse_size(size: Optional[str]) -> tuple[int, int, str]:
 
 
 def default_num_inference_steps() -> int:
-    return 12 if cfg.model_name == ImageModel.IDEOGRAM4_6 else 30
+    return 12 if cfg.effective_model == ImageModel.IDEOGRAM4_6 else 30
 
 
 def _request_base_url(request: Request) -> str:
     if cfg.public_url:
         return cfg.public_url.rstrip("/")
     return str(request.base_url).rstrip("/")
+
+
+def _resolve_requested_model(requested_model: Optional[str], param: str = "model") -> str:
+    resolved = resolve_requested_model(requested_model, cfg.model_name, cfg.served_model_name)
+    if resolved is None:
+        requested_id = normalize_model_name(requested_model) or requested_model
+        raise api_error(
+            404,
+            f"The model `{requested_id}` does not exist",
+            param=param,
+            code="model_not_found",
+        )
+    return resolved
 
 class DummyOutput:
     def __init__(self, images):
@@ -253,10 +283,16 @@ def _load_single_pipeline(cfg: AppConfig, conf_lora):
         cfg.inductor_cache_dir = cache_info["path"]
         cfg.hyperkernels_cache_key = cache_info["key"]
 
-    kwargs = dict(load_lora=cfg.load_lora, conf_lora=conf_lora, mode=cfg.mode, cpu_offload=cfg.cpu_offload)
+    kwargs = dict(
+        load_lora=cfg.load_lora,
+        conf_lora=conf_lora,
+        mode=cfg.mode,
+        cpu_offload=cfg.cpu_offload,
+        reference_pipeline=cfg.model_reference_pipeline,
+    )
     if cfg.auto_pipeline:
         init = ModelPipelineInit(model=cfg.model_name, auto_pipeline=True, auto_type=cfg.auto_type, **kwargs)
-    elif cfg.device_map_flux2 == "cuda" and cfg.model_name == ImageModel.FLUX_2_4BNB:
+    elif cfg.device_map_flux2 == "cuda" and cfg.effective_model == ImageModel.FLUX_2_4BNB:
         init = ModelPipelineInit(model=cfg.model_name, device_map_flux2="cuda", **kwargs)
     else:
         init = ModelPipelineInit(model=cfg.model_name, **kwargs)
@@ -286,7 +322,9 @@ def load_models():
 
     raw = load_config_cli(use_cache=False)
 
-    cfg.model_name       = raw.get("model") or ""
+    cfg.model_name       = normalize_model_name(raw.get("model")) or ""
+    cfg.model_reference_pipeline = raw.get("model_reference_pipeline") or None
+    raw_served_model_name = raw.get("served_model_name")
     cfg.load_model       = raw.get("load_model")
     if cfg.load_model is None:
         cfg.load_model = True
@@ -317,6 +355,18 @@ def load_models():
     if not cfg.model_name:
         raise ValueError("No model specified in configuration. Please configure a model first.")
 
+    try:
+        served_names, reference_pipeline = validate_model_identity_config(
+            model=cfg.model_name,
+            served_model_name=raw_served_model_name,
+            model_reference_pipeline=cfg.model_reference_pipeline,
+            auto_pipeline=cfg.auto_pipeline,
+        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid model configuration: {exc}") from exc
+    cfg.served_model_name = served_names
+    cfg.model_reference_pipeline = reference_pipeline
+
     logger.info(
         f"Effective config: load_model={cfg.load_model} dev_mode={cfg.load_model is False} "
         f"auto_pipeline={cfg.auto_pipeline} auto_type={cfg.auto_type} "
@@ -324,6 +374,13 @@ def load_models():
         f"dist_inference={cfg.dist_inference} block_request={cfg.block_request} "
         f"image_dir={cfg.image_dir or 'system-temp'} public_url={cfg.public_url or 'request-host'}"
     )
+    if cfg.served_model_name:
+        logger.info(f"Served model names: {', '.join(cfg.served_model_name)}")
+    if cfg.model_reference_pipeline:
+        logger.info(
+            f"Reference pipeline: {cfg.model_reference_pipeline} "
+            f"(effective model: {cfg.effective_model})"
+        )
     logger.info(f"Loading model: {cfg.model_name}")
 
     if cfg.load_model is False:
@@ -465,6 +522,45 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
 
+@app.exception_handler(StarletteHTTPException)
+async def openai_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    if cfg.allow_users and exc.status_code == 401:
+        return RedirectResponse(url=f"/login?next={request.url.path}", status_code=302)
+    detail = exc.detail
+    error_type = None
+    param = None
+    code = None
+    if isinstance(detail, dict):
+        message = str(detail.get("message") or detail.get("detail") or status_message(exc.status_code))
+        error_type = detail.get("type")
+        param = detail.get("param")
+        code = detail.get("code")
+    elif detail is None or detail == "":
+        message = status_message(exc.status_code)
+    else:
+        message = str(detail)
+    return openai_error_response(
+        exc.status_code,
+        message,
+        error_type=error_type,
+        param=param,
+        code=code,
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def openai_validation_exception_handler(request: Request, exc: RequestValidationError):
+    message, param = format_validation_errors(exc.errors())
+    return openai_error_response(400, message, param=param, code="invalid_request")
+
+
+@app.exception_handler(Exception)
+async def openai_unhandled_exception_handler(request: Request, exc: Exception):
+    logger.error(f"Unhandled error on {request.method} {request.url.path}: {exc}")
+    return openai_error_response(500, "Internal server error")
+
+
 @app.middleware("http")
 async def count_requests_middleware(request: Request, call_next):
     async with app.state.metrics_lock:
@@ -526,6 +622,9 @@ async def create_image(input_r: CreateImageRequest, request: Request):
     output_compression = input_r.output_compression
     h, w, size      = parse_size(input_r.size)
 
+    _resolve_requested_model(input_r.model)
+    effective_model = cfg.effective_model
+
     if app.state.dev_mode:
         logger.info("[DEV MODE] Generating mock response")
         data = create_dev_mode_response(DEV_MODE_IMAGE_PATH, DEV_MODE_IMAGE_URL,
@@ -536,10 +635,6 @@ async def create_image(input_r: CreateImageRequest, request: Request):
                                         utils_app=utils_app)
         data["data"] = [Image(**i) for i in data["data"]]
         return ImagesResponse(**data)
-
-    valid_models = {e.value for e in ImageModel} | {app.state.model}
-    if input_r.model not in valid_models:
-        raise HTTPException(503, f"Model not available: {input_r.model}")
 
     logger.info(f"{input_r.prompt[:50]} - num_images_per_prompt: {n}")
 
@@ -552,7 +647,7 @@ async def create_image(input_r: CreateImageRequest, request: Request):
         num_images_per_prompt=n,
         seed=cfg.seed,
     )
-    if input_r.model not in [
+    if effective_model not in [
         ImageModel.FLUX_2_KLEIN_9B_KV, ImageModel.QWEN_IMAGE_2_1, ImageModel.IDEOGRAM4_6,
     ]:
         submit_kwargs["guidance_scale"] = cfg.guidance_scale if cfg.guidance_scale is not None else 4
@@ -578,52 +673,262 @@ async def create_image(input_r: CreateImageRequest, request: Request):
     )
 
 
+MAX_EDIT_IMAGES = 16
+_EDIT_QUALITIES = {"standard", "hd", "low", "medium", "high", "xhigh", "max", "auto"}
+_EDIT_BACKGROUNDS = {"transparent", "opaque", "auto"}
+_EDIT_OUTPUT_FORMATS = ("png", "jpeg", "webp")
+
+
+@dataclass
+class _ImageEditParams:
+    prompt: str
+    model: Optional[str] = None
+    n: int = 1
+    size: str = "1024x1024"
+    response_format: str = "url"
+    output_format: str = "png"
+    output_compression: Optional[int] = None
+    quality: str = "auto"
+    background: Optional[str] = None
+    input_fidelity: Optional[str] = None
+    user: Optional[str] = None
+    stream: bool = False
+    partial_images: Optional[int] = None
+
+
+def _finalize_edit_params(params: _ImageEditParams) -> _ImageEditParams:
+    output_format = (params.output_format or "png").lower()
+    if output_format == "jpg":
+        output_format = "jpeg"
+    if output_format not in _EDIT_OUTPUT_FORMATS:
+        raise api_error(400, "output_format must be one of: png, jpeg, webp",
+                        param="output_format", code="invalid_value")
+    params.output_format = output_format
+
+    params.response_format = params.response_format or "url"
+    if params.response_format not in ("url", "b64_json"):
+        raise api_error(400, "response_format must be one of: url, b64_json",
+                        param="response_format", code="invalid_value")
+
+    params.quality = params.quality or "auto"
+    if params.quality not in _EDIT_QUALITIES:
+        raise api_error(
+            400,
+            f"Invalid quality '{params.quality}'. Must be one of: {', '.join(sorted(_EDIT_QUALITIES))}",
+            param="quality",
+            code="invalid_value",
+        )
+    if params.background is not None and params.background not in _EDIT_BACKGROUNDS:
+        raise api_error(400, "background must be one of: transparent, opaque, auto",
+                        param="background", code="invalid_value")
+    if params.input_fidelity is not None and params.input_fidelity not in ("high", "low"):
+        raise api_error(400, "input_fidelity must be one of: high, low",
+                        param="input_fidelity", code="invalid_value")
+
+    params.n = params.n or 1
+    if not 1 <= params.n <= 10:
+        raise api_error(400, "n must be between 1 and 10", param="n", code="invalid_value")
+    if params.partial_images is not None and not 0 <= params.partial_images <= 3:
+        raise api_error(400, "partial_images must be between 0 and 3",
+                        param="partial_images", code="invalid_value")
+    if params.output_compression is not None and not 0 <= params.output_compression <= 100:
+        raise api_error(400, "output_compression must be between 0 and 100",
+                        param="output_compression", code="invalid_value")
+    params.size = params.size or "auto"
+    return params
+
+
+def _form_str(form, name: str) -> Optional[str]:
+    raw = form.get(name)
+    if raw is None or isinstance(raw, StarletteUploadFile):
+        return None
+    return str(raw)
+
+
+def _form_int(form, name: str, default: Optional[int], minimum: Optional[int] = None,
+              maximum: Optional[int] = None) -> Optional[int]:
+    raw = _form_str(form, name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise api_error(400, f"Invalid value for '{name}': must be an integer.",
+                        param=name, code="invalid_value")
+    if minimum is not None and value < minimum:
+        raise api_error(400, f"Invalid value for '{name}': must be >= {minimum}.",
+                        param=name, code="invalid_value")
+    if maximum is not None and value > maximum:
+        raise api_error(400, f"Invalid value for '{name}': must be <= {maximum}.",
+                        param=name, code="invalid_value")
+    return value
+
+
+def _form_bool(form, name: str, default: bool = False) -> bool:
+    raw = _form_str(form, name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = raw.strip().lower()
+    if value in ("true", "1", "yes", "on"):
+        return True
+    if value in ("false", "0", "no", "off"):
+        return False
+    raise api_error(400, f"Invalid value for '{name}': must be a boolean.",
+                    param=name, code="invalid_value")
+
+
+async def _parse_edit_multipart(request: Request) -> tuple[_ImageEditParams, list[bytes]]:
+    try:
+        form = await request.form()
+    except Exception as exc:
+        raise api_error(400, f"Invalid multipart form data: {exc}", code="invalid_request")
+
+    uploads = []
+    for field in ("image", "image[]"):
+        for value in form.getlist(field):
+            if not isinstance(value, StarletteUploadFile):
+                raise api_error(400, f"Field '{field}' must be an image file.",
+                                param=field, code="invalid_value")
+            uploads.append(value)
+    if not uploads:
+        raise api_error(400, "At least one image is required.",
+                        param="image", code="missing_required_parameter")
+    if len(uploads) > MAX_EDIT_IMAGES:
+        raise api_error(400, f"Maximum {MAX_EDIT_IMAGES} images allowed.",
+                        param="image", code="invalid_value")
+    raw_images = [await upload.read() for upload in uploads]
+
+    prompt = _form_str(form, "prompt")
+    if prompt is None:
+        raise api_error(400, "Missing required parameter: 'prompt'",
+                        param="prompt", code="missing_required_parameter")
+    if len(prompt) > 32000:
+        raise api_error(400, "prompt must be at most 32000 characters.",
+                        param="prompt", code="invalid_value")
+
+    if form.get("mask") is not None:
+        logger.warning("image edit 'mask' is not applied by the current pipelines; ignoring mask")
+    if form.get("markup") is not None:
+        logger.warning("image edit 'markup' is not applied by the current pipelines; ignoring markup")
+
+    params = _ImageEditParams(
+        prompt=prompt,
+        model=_form_str(form, "model") or None,
+        n=_form_int(form, "n", 1, 1, 10),
+        size=_form_str(form, "size") or "1024x1024",
+        response_format=_form_str(form, "response_format") or "url",
+        output_format=_form_str(form, "output_format") or "png",
+        output_compression=_form_int(form, "output_compression", None, 0, 100),
+        quality=_form_str(form, "quality") or "auto",
+        background=_form_str(form, "background") or None,
+        input_fidelity=_form_str(form, "input_fidelity") or None,
+        user=_form_str(form, "user") or None,
+        stream=_form_bool(form, "stream", False),
+        partial_images=_form_int(form, "partial_images", None, 0, 3),
+    )
+    _finalize_edit_params(params)
+    return params, raw_images
+
+
+async def _parse_edit_json(request: Request) -> tuple[_ImageEditParams, list[ImageRefParam]]:
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise api_error(400, f"Invalid JSON body: {exc}", code="invalid_request")
+    if not isinstance(payload, dict):
+        raise api_error(400, "Request body must be a JSON object.", code="invalid_request")
+    try:
+        body = EditImageBodyJsonParam.model_validate(payload)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from None
+
+    if not body.images:
+        if body.previous_request_id:
+            raise api_error(400, "previous_request_id is not supported; supply 'images' with image_url entries.",
+                            param="images", code="unsupported_parameter")
+        raise api_error(400, "Missing required parameter: 'images'",
+                        param="images", code="missing_required_parameter")
+    for idx, ref in enumerate(body.images):
+        validate_image_ref(ref, f"images[{idx}]")
+    if body.mask is not None:
+        logger.warning("image edit 'mask' is not applied by the current pipelines; ignoring mask")
+    if body.markup is not None:
+        logger.warning("image edit 'markup' is not applied by the current pipelines; ignoring markup")
+
+    params = _ImageEditParams(
+        prompt=body.prompt,
+        model=body.model,
+        n=body.n or 1,
+        size=body.size or "auto",
+        response_format=body.response_format or "url",
+        output_format=body.output_format or "png",
+        output_compression=body.output_compression,
+        quality=body.quality or "auto",
+        background=body.background,
+        input_fidelity=body.input_fidelity,
+        user=body.user,
+        stream=bool(body.stream),
+        partial_images=body.partial_images,
+    )
+    _finalize_edit_params(params)
+    return params, body.images
+
+
+def _decode_edit_images(raw_images: list[bytes]) -> list[PILImage.Image]:
+    images_pil = []
+    try:
+        for idx, content in enumerate(raw_images):
+            img = PILImage.open(io.BytesIO(content))
+            img.load()
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            images_pil.append(img)
+            logger.info(f"Image {idx + 1}/{len(raw_images)}: {img.size}, mode: {img.mode}")
+    except Exception as exc:
+        raise api_error(400, f"Invalid image file: {exc}", code="invalid_image")
+    return images_pil
+
+
 @app.post("/v1/images/edits", response_model=ImagesResponse, tags=["Edit"],
           dependencies=[Depends(verify_api_key)], operation_id="edit_image_v1")
 @app.post("/images/edits", response_model=ImagesResponse, tags=["Edit"],
           dependencies=[Depends(verify_api_key)], operation_id="edit_image")
-async def create_image_edit(
-    request: Request,
-    image: Optional[UploadFile] = File(None, description="Single image to edit (legacy format)"),
-    image_array: Optional[List[UploadFile]] = File(None, alias="image[]", description="Image(s) to edit (OpenAI/OpenWebUI format)"),
-    mask: Optional[UploadFile] = File(None, description="An additional image to be used as a mask"),
-    prompt: str = Form(..., max_length=1000, description="A text description of the desired image(s)."),
-    background: Optional[str] = Form(None, description="Allows to set transparency for the background"),
-    model: Optional[str] = Form(None, description="The model to use for image generation"),
-    n: Optional[int] = Form(1, ge=1, le=10, description="The number of images to generate"),
-    size: Optional[str] = Form("1024x1024", description="The size of the generated images"),
-    response_format: Optional[str] = Form("url", description="The format in which the generated images are returned"),
-    output_format: Optional[str] = Form("png", description="The format in which the generated images are returned"),
-    output_compression: Optional[int] = Form(None, description="The compression level for the generated images"),
-    user: Optional[str] = Form(None, description="A unique identifier representing your end-user"),
-    input_fidelity: Optional[str] = Form(None, description="Control how much effort the model will exert"),
-    stream: Optional[bool] = Form(False, description="Edit the image in streaming mode"),
-    partial_images: Optional[int] = Form(None, ge=0, le=3, description="The number of partial images to generate"),
-    quality: Optional[str] = Form("auto", description="The quality of the image that will be generated")
-):
-    files = ([image] if image else []) + (image_array or [])
-    if not files:
-        raise HTTPException(422, "At least one image is required.")
-    if len(files) > 10:
-        raise HTTPException(400, "Maximum 10 images allowed.")
-    if len(files) > 1 and model in [ImageModel.FLUX_1_KONTEXT_DEV, ImageModel.QWEN_IMAGE_EDIT_BASE]:
-        raise HTTPException(400, f"Model {model} only supports a single input image.")
+async def create_image_edit(request: Request):
+    content_type = request.headers.get("content-type", "").lower()
+    raw_image_refs: list[ImageRefParam] = []
+    raw_images: list[bytes] = []
 
-    edit_models = EDIT_SUPPORTED_MODELS | ({cfg.model_name} if cfg.auto_pipeline and cfg.auto_type == "i2i" else set())
-    if model not in edit_models:
-        raise HTTPException(500, "Model not available")
+    if "application/json" in content_type or content_type.split(";")[0].strip().endswith("+json"):
+        params, raw_image_refs = await _parse_edit_json(request)
+        image_count = len(raw_image_refs)
+    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        params, raw_images = await _parse_edit_multipart(request)
+        image_count = len(raw_images)
+    else:
+        raise api_error(415, "Content-Type must be application/json or multipart/form-data.",
+                        code="invalid_request")
+
+    requested_model = params.model
+    model = _resolve_requested_model(requested_model)
+    effective_model = cfg.effective_model
+    requested_label = normalize_model_name(requested_model) or model
+
+    if image_count > 1 and effective_model in [ImageModel.FLUX_1_KONTEXT_DEV, ImageModel.QWEN_IMAGE_EDIT_BASE]:
+        raise api_error(400, f"Model {requested_label} only supports a single input image.",
+                        param="images", code="invalid_value")
+
+    edit_models = EDIT_SUPPORTED_MODELS | ({model} if cfg.auto_pipeline and cfg.auto_type == "i2i" else set())
+    if effective_model not in edit_models:
+        raise api_error(500, "Model not available", code="model_not_available")
 
     utils_app       = app.state.utils_app
     base_url        = _request_base_url(request)
-    response_format = response_format or "url"
-    output_format   = (output_format or "png").lower()
-    if output_format == "jpg":
-        output_format = "jpeg"
-    if output_format not in ("png", "jpeg", "webp"):
-        raise HTTPException(400, "output_format must be one of: png, jpeg, webp")
-    quality         = quality         or "auto"
-    n               = n or 1
-    h, w, size      = parse_size(size)
+    response_format = params.response_format
+    output_format   = params.output_format
+    quality         = params.quality
+    background      = params.background
+    n               = params.n
+    h, w, size      = parse_size(params.size)
 
     if app.state.dev_mode:
         logger.info("[DEV MODE] Generating mock edit response")
@@ -631,35 +936,30 @@ async def create_image_edit(
                                         n=n, response_format=response_format,
                                         output_format=output_format, base_url=base_url,
                                         size=size, quality=quality, background=background or "auto",
-                                        output_compression=output_compression,
+                                        output_compression=params.output_compression,
                                         utils_app=utils_app)
         data["data"] = [Image(**i) for i in data["data"]]
         return ImagesResponse(**data)
 
-    try:
-        images_pil = []
-        for idx, f in enumerate(files):
-            content = await f.read()
-            img = PILImage.open(io.BytesIO(content))
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-            images_pil.append(img)
-            logger.info(f"Image {idx+1}/{len(files)}: {img.size}, mode: {img.mode}")
-        image_to_use = images_pil[0] if len(images_pil) == 1 else images_pil
-    except Exception as e:
-        raise HTTPException(400, f"Invalid image file: {e}")
+    if raw_image_refs:
+        raw_images = list(await asyncio.gather(*[
+            read_image_ref(ref, f"images[{idx}]") for idx, ref in enumerate(raw_image_refs)
+        ]))
 
-    if input_fidelity == "high":
+    images_pil = await run_in_threadpool(_decode_edit_images, raw_images)
+    image_to_use = images_pil[0] if len(images_pil) == 1 else images_pil
+
+    if params.input_fidelity == "high":
         gd = 5.0
-    elif input_fidelity == "low":
+    elif params.input_fidelity == "low":
         gd = 2.0
     else:
-        gd = 3.5 if model in [ImageModel.FLUX_1_KONTEXT_DEV, ImageModel.FLUX_2_4BNB,
-                               ImageModel.FLUX_2, ImageModel.FLUX_2_KLEIN_4B,
-                               ImageModel.FLUX_2_KLEIN_9B] else 7.5
+        gd = 3.5 if effective_model in [ImageModel.FLUX_1_KONTEXT_DEV, ImageModel.FLUX_2_4BNB,
+                                        ImageModel.FLUX_2, ImageModel.FLUX_2_KLEIN_4B,
+                                        ImageModel.FLUX_2_KLEIN_9B] else 7.5
 
     submit_kwargs: dict[str, Any] = dict(
-        prompt=prompt,
+        prompt=params.prompt,
         image=image_to_use,
         height=h, width=w,
         num_inference_steps=cfg.steps or default_num_inference_steps(),
@@ -667,15 +967,15 @@ async def create_image_edit(
         timeout=600.0,
         output_type="pil",
         num_images_per_prompt=n,
-        use_glm=model == ImageModel.GLM,
+        use_glm=effective_model == ImageModel.GLM,
         seed=cfg.seed,
     )
-    if model not in [
+    if effective_model not in [
         ImageModel.FLUX_2_KLEIN_9B_KV, ImageModel.QWEN_IMAGE_2_1, ImageModel.IDEOGRAM4_6,
     ]:
         submit_kwargs["guidance_scale"] = cfg.guidance_scale if cfg.guidance_scale is not None else gd
 
-    skip_size = model == ImageModel.FLUX_1_KONTEXT_DEV
+    skip_size = effective_model == ImageModel.FLUX_1_KONTEXT_DEV
 
     await _acquire_inference_slot()
     try:
@@ -691,7 +991,7 @@ async def create_image_edit(
         build_images_response,
         DummyOutput(result), utils_app, response_format, output_format,
         size, quality, background, base_url, skip_size=skip_size,
-        output_compression=output_compression,
+        output_compression=params.output_compression,
     )
 
 
@@ -711,10 +1011,12 @@ async def serve_image(filename: str):
 @app.get("/models", response_model=ListModelsResponse,
          dependencies=[Depends(verify_api_key)], tags=["Models"], operation_id="models")
 async def get_models():
+    public_ids = public_model_names(cfg.model_name, cfg.served_model_name)
+    created = int(datetime.now().timestamp())
     return ListModelsResponse(
         object="list",
-        data=[Model(id=f"{cfg.model_name}", object="model",
-                    created=int(datetime.now().timestamp()), owned_by="Aquiles-ai")]
+        data=[Model(id=model_id, object="model",
+                    created=created, owned_by="Aquiles-ai") for model_id in public_ids]
     )
 
 @app.get("/v1/configs", response_model=ServerConfigs, dependencies=[Depends(verify_api_key)], tags=["Configs"], operation_id="get_configs_v1")
@@ -729,6 +1031,8 @@ async def get_configs():
 
     return ServerConfigs(
         model_name=cfg.model_name,
+        model_reference_pipeline=cfg.model_reference_pipeline,
+        served_model_name=list(cfg.served_model_name),
         load_model=cfg.load_model,
         dev_mode=bool(getattr(app.state, "dev_mode", False)),
         model_loaded=bool(getattr(app.state, "model_loaded", False)),
@@ -770,7 +1074,7 @@ async def get_type_model():
     elif cfg.model_name.startswith("gguf:"):
         type_model = "Hybrid"
     else:
-        type_model = await getTypeModel(cfg.model_name)
+        type_model = await getTypeModel(cfg.effective_model)
     return {"type": type_model}
 
 
@@ -795,6 +1099,11 @@ async def create_video(request: Request):
             size=form.get("size"), seconds=form.get("seconds"),
             quality=form.get("quality", VideoQuality.standard),
         )
+        resolved_video_model = resolve_requested_model(
+            input_r.model, cfg.model_name, cfg.served_model_name
+        )
+        if resolved_video_model is not None:
+            input_r.model = resolved_video_model
         ref = form.get("input_reference")
         if ref is not None:
             if input_r.model not in MODELS_WITH_IMAGE:
@@ -804,6 +1113,11 @@ async def create_video(request: Request):
             pil_image = PILImage.open(io.BytesIO(await ref.read()))
     else:
         input_r = CreateVideoBody(**(await request.json()))
+        resolved_video_model = resolve_requested_model(
+            input_r.model, cfg.model_name, cfg.served_model_name
+        )
+        if resolved_video_model is not None:
+            input_r.model = resolved_video_model
 
     if app.state.dev_mode:
         return create_dev_mode_video_response(model=input_r.model, prompt=input_r.prompt,
@@ -895,6 +1209,8 @@ async def health_check():
     health: dict[str, Any] = {
         "status": status,
         "model": cfg.model_name,
+        "model_reference_pipeline": cfg.model_reference_pipeline,
+        "served_model_name": list(cfg.served_model_name),
         "pipeline": "video" if cfg.model_name in VIDEO_MODELS else "image",
         "mode": "video" if cfg.model_name in VIDEO_MODELS else ("distributed" if cfg.dist_inference else "single-device"),
         "dev_mode": dev_mode,
@@ -928,12 +1244,6 @@ async def health_check():
 # Playground
 
 if cfg.allow_users:
-    @app.exception_handler(HTTPException)
-    async def auth_exception_handler(request: Request, exc: HTTPException):
-        if exc.status_code == 401:
-            return RedirectResponse(url=f"/login?next={request.url.path}", status_code=302)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-
     @app.post("/token", tags=["HTML Helper"])
     async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
         if not await authenticate_user(form_data.username, form_data.password):

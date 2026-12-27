@@ -240,7 +240,7 @@ class ImagesResponse(BaseModel):
     background: Optional[Literal["transparent", "opaque"]] = Field(None, description="The background parameter used for the image generation. Either `transparent` or `opaque`.")
     output_format: Optional[Literal["png", "webp", "jpeg"]] = Field(None, description="The output format of the image generation. Either `png`, `webp`, or `jpeg`.")
     size: Optional[Literal["1024x1024", "1536x1024", "1024x1536", "256x256", "512x512", "1792x1024", "1024x1792"]] = Field(None, description="The size of the image generated. Either `1024x1024`, `1024x1536`, or `1536x1024`.")
-    quality: Optional[Literal["low", "medium", "high"]] = Field(None, description="The quality of the image generated. Either `low`, `medium`, or `high`.")
+    quality: Optional[Literal["low", "medium", "high", "xhigh", "max"]] = Field(None, description="The quality of the image generated. Either `low`, `medium`, `high`, `xhigh`, or `max`.")
     usage: Optional[ImageGenUsage] = Field(None, description="For `gpt-image-1` only, the token usage information for the image generation.")
 
     @field_validator('background', mode='before')
@@ -251,7 +251,13 @@ class ImagesResponse(BaseModel):
     @field_validator('quality', mode='before')
     @classmethod
     def validate_quality(cls, v):
-        return 'medium' if v == 'auto' else v
+        if v == 'auto':
+            return 'medium'
+        if v == 'standard':
+            return 'medium'
+        if v == 'hd':
+            return 'high'
+        return v
 
 
 class ImageGenPartialImageEvent(BaseModel):
@@ -259,7 +265,7 @@ class ImageGenPartialImageEvent(BaseModel):
     b64_json: str = Field(..., description="Base64-encoded partial image data, suitable for rendering as an image.")
     created_at: int = Field(..., description="The Unix timestamp when the event was created.")
     size: Literal["1024x1024", "1024x1536", "1536x1024", "auto"] = Field(..., description="The size of the requested image.")
-    quality: Literal["low", "medium", "high", "auto"] = Field(..., description="The quality setting for the requested image.")
+    quality: Literal["low", "medium", "high", "xhigh", "max", "auto"] = Field(..., description="The quality setting for the requested image.")
     background: Literal["transparent", "opaque", "auto"] = Field(..., description="The background setting for the requested image.")
     output_format: Literal["png", "webp", "jpeg"] = Field(..., description="The output format for the requested image.")
     partial_image_index: int = Field(..., description="0-based index for the partial image (streaming).")
@@ -277,7 +283,7 @@ class ImageGenCompletedEvent(BaseModel):
     b64_json: str = Field(..., description="Base64-encoded image data, suitable for rendering as an image.")
     created_at: int = Field(..., description="The Unix timestamp when the event was created.")
     size: Literal["1024x1024", "1024x1536", "1536x1024", "auto"] = Field(..., description="The size of the generated image.")
-    quality: Literal["low", "medium", "high", "auto"] = Field(..., description="The quality setting for the generated image.")
+    quality: Literal["low", "medium", "high", "xhigh", "max", "auto"] = Field(..., description="The quality setting for the generated image.")
     background: Literal["transparent", "opaque", "auto"] = Field(..., description="The background setting for the generated image.")
     output_format: Literal["png", "webp", "jpeg"] = Field(..., description="The output format for the generated image.")
     usage: ImagesUsage = Field(..., description="For `gpt-image-1` only, the token usage information for the image generation.")
@@ -288,7 +294,7 @@ class ImageEditPartialImageEvent(BaseModel):
     b64_json: str = Field(..., description="Base64-encoded partial image data, suitable for rendering as an image.")
     created_at: int = Field(..., description="The Unix timestamp when the event was created.")
     size: Literal["1024x1024", "1024x1536", "1536x1024", "auto"] = Field(..., description="The size of the requested edited image.")
-    quality: Literal["low", "medium", "high", "auto"] = Field(..., description="The quality setting for the requested edited image.")
+    quality: Literal["low", "medium", "high", "xhigh", "max", "auto"] = Field(..., description="The quality setting for the requested edited image.")
     background: Literal["transparent", "opaque", "auto"] = Field(..., description="The background setting for the requested edited image.")
     output_format: Literal["png", "webp", "jpeg"] = Field(..., description="The output format for the requested edited image.")
     partial_image_index: int = Field(..., description="0-based index for the partial image (streaming).")
@@ -299,7 +305,7 @@ class ImageEditCompletedEvent(BaseModel):
     b64_json: str = Field(..., description="Base64-encoded final edited image data, suitable for rendering as an image.")
     created_at: int = Field(..., description="The Unix timestamp when the event was created.")
     size: Literal["1024x1024", "1024x1536", "1536x1024", "auto"] = Field(..., description="The size of the edited image.")
-    quality: Literal["low", "medium", "high", "auto"] = Field(..., description="The quality setting for the edited image.")
+    quality: Literal["low", "medium", "high", "xhigh", "max", "auto"] = Field(..., description="The quality setting for the edited image.")
     background: Literal["transparent", "opaque", "auto"] = Field(..., description="The background setting for the edited image.")
     output_format: Literal["png", "webp", "jpeg"] = Field(..., description="The output format for the edited image.")
     usage: ImagesUsage = Field(..., description="For `gpt-image-1` only, the token usage information for the image generation.")
@@ -308,10 +314,10 @@ ImageGenStreamEvent = Union[ImageGenPartialImageEvent, ImageGenCompletedEvent]
 ImageEditStreamEvent = Union[ImageEditPartialImageEvent, ImageEditCompletedEvent]
 
 class CreateImageRequest(BaseModel):
-    prompt: str = Field(..., max_length=1000, description="A text description of the desired image(s).")
+    prompt: str = Field(..., max_length=32000, description="A text description of the desired image(s).")
     model: Optional[Union[str, ImageModel]] = Field(None, description="The model to use for image generation.")
     n: Optional[int] = Field(1, ge=1, le=10, description="The number of images to generate. Must be between 1 and 10. For `dall-e-3`, only `n=1` is supported.")
-    quality: Optional[Literal["standard", "hd", "low", "medium", "high", "auto"]] = Field("auto", description="The quality of the image that will be generated.")
+    quality: Optional[Literal["standard", "hd", "low", "medium", "high", "xhigh", "max", "auto"]] = Field("auto", description="The quality of the image that will be generated.")
     response_format: Optional[Literal["url", "b64_json"]] = Field("url", description="The format in which generated images with `dall-e-2` and `dall-e-3` are returned. Must be one of `url` or `b64_json`. URLs are only valid for 60 minutes after the image has been generated.")
     output_format: Optional[Literal["png", "jpeg", "webp"]] = Field("png", description="The format in which the generated images are returned. Must be one of `png` or `jpeg`.")
     output_compression: Optional[int] = Field(100, description="The compression level (0-100%) for the generated images.")
@@ -321,12 +327,13 @@ class CreateImageRequest(BaseModel):
     moderation: Optional[Literal["low", "auto"]] = Field("auto", description="Control the content-moderation level for images generated by `gpt-image-1`. Must be either `low` for less restrictive filtering or `auto` (default value).")
     background: Optional[Literal["transparent", "opaque", "auto"]] = Field("auto", description="Allows to set transparency for the background of the generated image(s). Must be one of `transparent`, `opaque` or `auto` (default value). When `auto` is used, the model will automatically determine the best background for the image.")
     style: Optional[Literal["vivid", "natural"]] = Field("vivid", description="The style of the generated images. ")
+    safety_identifier: Optional[str] = Field(None, max_length=128, description="A stable identifier for an end user in your organization, used for safety monitoring and abuse detection.")
     user: Optional[str] = Field(None, description="A unique identifier representing your end-user, which can help OpenAI to monitor and detect abuse.")
 
 class CreateImageEditRequest(BaseModel):
     # Note: In FastAPI, these fields would be handled with UploadFile and Form()
     # image: Union[bytes, List[bytes]] - Would be handled with UploadFile on the endpoint
-    prompt: str = Field(..., max_length=1000, description="A text description of the desired image(s).")
+    prompt: str = Field(..., max_length=32000, description="A text description of the desired image(s).")
     # mask: Optional[bytes] - It would be handled with UploadFile on the endpoint
     background: Optional[Literal["transparent", "opaque", "auto"]] = Field("auto", description="Allows to set transparency for the background of the generated image(s).")
     model: Optional[Union[str, ImageModel]] = Field(None, description="The model to use for image generation.")
@@ -339,10 +346,46 @@ class CreateImageEditRequest(BaseModel):
     input_fidelity: Optional[Literal["high", "low"]] = Field("low", description="Control how much effort the model will exert to match the style and features, especially facial features, of input images.")
     stream: Optional[bool] = Field(False, description="Edit the image in streaming mode. Defaults to `false`. See the Image generation guide for more information.")
     partial_images: Optional[int] = Field(0, ge=0, le=3, description="The number of partial images to generate. This parameter is used for streaming responses that return partial images. Value must be between 0 and 3.")
-    quality: Optional[Literal["standard", "low", "medium", "high", "auto"]] = Field("auto", description="The quality of the image that will be generated.")
+    quality: Optional[Literal["standard", "low", "medium", "high", "xhigh", "max", "auto"]] = Field("auto", description="The quality of the image that will be generated.")
+
+class ImageRefParam(BaseModel):
+    image_url: Optional[str] = Field(None, description="A fully qualified URL or base64-encoded data URL.")
+    file_id: Optional[str] = Field(None, description="The File API ID of an uploaded image to use as input.")
+
+
+class EditImageBodyJsonParam(BaseModel):
+    """JSON request body for POST /images/edits based on the OpenAI OpenAPI spec."""
+    model: Optional[str] = Field(None, description="The model to use for image generation.")
+    images: Optional[List[ImageRefParam]] = Field(None, min_length=1, max_length=16, description="The images to edit, referenced by image_url (public URL or base64 data URL).")
+    prompt: str = Field(..., min_length=1, max_length=32000, description="A text description of the desired image edit.")
+    n: Optional[int] = Field(1, ge=1, le=10, description="The number of edited images to generate.")
+    quality: Optional[Literal["standard", "low", "medium", "high", "xhigh", "max", "auto"]] = Field("auto", description="The quality of the image that will be generated.")
+    input_fidelity: Optional[Literal["high", "low"]] = Field(None, description="Control how much effort the model will exert to match the style and features of input images.")
+    size: Optional[str] = Field("auto", description="The size of the generated images.")
+    response_format: Optional[Literal["url", "b64_json"]] = Field("url", description="The format in which the generated images are returned.")
+    output_format: Optional[str] = Field("png", description="The format in which the generated images are returned.")
+    output_compression: Optional[int] = Field(None, ge=0, le=100, description="The compression level (0-100%) for the generated images.")
+    background: Optional[Literal["transparent", "opaque", "auto"]] = Field(None, description="Allows to set transparency for the background of the generated image(s).")
+    moderation: Optional[Literal["low", "auto"]] = Field(None, description="Control the content-moderation level for the edited images.")
+    user: Optional[str] = Field(None, description="A unique identifier representing your end-user.")
+    safety_identifier: Optional[str] = Field(None, max_length=128, description="A stable identifier for an end user in your organization.")
+    stream: Optional[bool] = Field(False, description="Edit the image in streaming mode.")
+    partial_images: Optional[int] = Field(None, ge=0, le=3, description="The number of partial images to generate.")
+    mask: Optional[ImageRefParam] = Field(None, description="An additional image whose fully transparent areas indicate where `image` should be edited.")
+    markup: Optional[ImageRefParam] = Field(None, description="A transparent PNG overlaid on the first image to guide the edit.")
+    previous_request_id: Optional[str] = Field(None, max_length=128, description="Continue a stored edit.")
+    store: Optional[bool] = Field(None, description="Save this edit for use with `previous_request_id`.")
+    encrypted_edit_state: Optional[str] = Field(None, description="Opaque edit state returned by a previous edit.")
+    frame_count: Optional[int] = Field(None, ge=2, le=16, description="Number of frames for GIF output.")
+    frame_duration_ms: Optional[int] = Field(None, ge=20, description="Requested delay per GIF frame, in milliseconds.")
+    complexity: Optional[Literal["low", "medium", "high"]] = Field(None, description="Computation spent planning the image.")
+    svg: Optional[dict] = Field(None, description="Selects the model and reasoning effort used to author SVG output.")
+
 
 class ConfigsServe(BaseModel):
     model: Union[ImageModel, str] = Field(default="stabilityai/stable-diffusion-3.5-medium", description="The model to use for image generation.")
+    model_reference_pipeline: str | None = Field(default=None, description="Natively supported image model whose pipeline implementation is used to load `model` (for merged fine-tunes or architecture-compatible checkpoints).")
+    served_model_name: List[str] | None = Field(default=None, description="Public model name aliases exposed by the API. When set, /v1/models lists these aliases and requests may use them or the canonical model id.")
     allows_api_keys: List[str] | None = Field( default_factory=lambda: [""], description="API KEYS allowed to make requests")
     max_concurrent_infer: int | None = Field(default=50, description="Maximum number of inferences running at the same time")
     block_request: bool | None = Field(default=False, description="Block requests during the maximum concurrent inferences")
@@ -370,6 +413,8 @@ class ConfigsServe(BaseModel):
 class ServerConfigs(BaseModel):
     """Whitelist of runtime config values exposed by GET /v1/configs. Never include secrets here."""
     model_name: str
+    model_reference_pipeline: str | None = Field(default=None)
+    served_model_name: List[str] = Field(default_factory=list)
     load_model: bool | None = Field(default=None)
     dev_mode: bool = Field(default=False)
     model_loaded: bool = Field(default=False)

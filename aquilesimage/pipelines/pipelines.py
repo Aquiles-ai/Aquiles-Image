@@ -2,6 +2,7 @@ import torch
 import logging
 from aquilesimage.models import ImageModel, LoRAConfig
 from aquilesimage.utils import setup_colored_logger
+from aquilesimage.utils.model_identity import normalize_model_name, validate_model_identity_config
 from aquilesimage.pipelines.image.stable_diff_3_5 import PipelineSD3
 from aquilesimage.pipelines.image.flux import PipelineFlux, PipelineFlux2Klein, PipelineFlux2, PipelineFluxKontext, PipelineFlux2KleinKV
 from aquilesimage.pipelines.image.z_image import PipelineZImageTurbo, PipelineZImage
@@ -23,8 +24,15 @@ class ModelPipelineInit:
                 device_map_flux2: str | None = None, dist_inf: bool = False, 
                 auto_type: Literal["t2i", "i2i"] | None = None, load_lora: bool = False,
                 conf_lora: LoRAConfig | None = None, mode: Literal["eager", "piecewise"] = "eager",
-                cpu_offload: bool = False):
-        self.model = model
+                cpu_offload: bool = False, reference_pipeline: str | None = None):
+        _, normalized_reference = validate_model_identity_config(
+            model=model,
+            model_reference_pipeline=reference_pipeline,
+            auto_pipeline=auto_pipeline,
+        )
+        self.model = normalize_model_name(model) or model
+        self.reference_pipeline = normalized_reference
+        self.impl_model = normalized_reference or self.model
         self.pipeline = None
         self.device = "cuda" if torch.cuda.is_available() else "mps"
         self.model_type = None
@@ -136,43 +144,56 @@ class ModelPipelineInit:
         if not self.model:
             raise ValueError("Model name not provided")
 
+        impl_model = self.impl_model
+
         # Base Models
-        if self.model in self.stablediff3:
+        if impl_model in self.stablediff3:
             self.pipeline = PipelineSD3(self.model, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora, cpu_offload=self.cpu_offload)
-        elif self.model in self.flux:
+        elif impl_model in self.flux:
             self.pipeline = PipelineFlux(self.model, self.low_vram, self.load_lora, self.conf_lora, self.mode)
-        elif self.model in self.z_image:
+        elif impl_model in self.z_image:
             self.pipeline = PipelineZImageTurbo(self.model, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.flux2:
-            if self.model == 'diffusers/FLUX.2-dev-bnb-4bit':
-                self.pipeline = PipelineFlux2(self.model, True, self.device_map_flux2, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
+        elif impl_model in self.flux2:
+            if impl_model == self.models.FLUX_2_4BNB:
+                self.pipeline = PipelineFlux2(
+                    self.model, True, self.device_map_flux2, self.dist_inf,
+                    load_lora=self.load_lora, conf_lora=self.conf_lora,
+                    reference_model=impl_model,
+                )
             else:
-                self.pipeline = PipelineFlux2(self.model, False, None, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.qwen_image:
+                self.pipeline = PipelineFlux2(
+                    self.model, False, None, self.dist_inf,
+                    load_lora=self.load_lora, conf_lora=self.conf_lora,
+                    reference_model=impl_model,
+                )
+        elif impl_model in self.qwen_image:
             self.pipeline = PipelineQwenImage(self.model, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.qwen_image_edit:
-            self.pipeline = PipelineQwenImageEdit(self.model, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.qwen_image_2_1:
+        elif impl_model in self.qwen_image_edit:
+            self.pipeline = PipelineQwenImageEdit(
+                self.model, self.dist_inf, load_lora=self.load_lora,
+                conf_lora=self.conf_lora, reference_model=impl_model,
+            )
+        elif impl_model in self.qwen_image_2_1:
             self.pipeline = PipelineQwenImage21(self.model, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.flux_kontext:
+        elif impl_model in self.flux_kontext:
             self.pipeline = PipelineFluxKontext(self.model, self.low_vram, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.flux2_klein:
+        elif impl_model in self.flux2_klein:
             self.pipeline = PipelineFlux2Klein(self.model, self.dist_inf, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.glm_image:
+        elif impl_model in self.glm_image:
             self.pipeline = PipelineGLMImage(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.z_image_base:
+        elif impl_model in self.z_image_base:
             self.pipeline = PipelineZImage(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.flux2_klein_kv:
+        elif impl_model in self.flux2_klein_kv:
             self.pipeline = PipelineFlux2KleinKV(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.nucleus_image:
+        elif impl_model in self.nucleus_image:
             self.pipeline = PipelineNucelusImage(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.ernie_image:
+        elif impl_model in self.ernie_image:
             self.pipeline = PipelineErnieImage(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.ideogram4:
+        elif impl_model in self.ideogram4:
             self.pipeline = PipelineIdeogram4(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.ideogram4_6:
+        elif impl_model in self.ideogram4_6:
             self.pipeline = PipelineIdeogram46(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
-        elif self.model in self.krea2lora:
+        elif impl_model in self.krea2lora:
             krea_lora_scale = 1.0
             if self.load_lora:
                 if self.conf_lora is not None and self.conf_lora.scale is not None:
@@ -183,7 +204,7 @@ class ModelPipelineInit:
                         "a custom LoRA on top is not supported and will be ignored."
                     )
             self.pipeline = PipelineKrea2LoRA(self.model, lora_scale=krea_lora_scale)
-        elif self.model in self.krea2:
+        elif impl_model in self.krea2:
             self.pipeline = PipelineKrea2(self.model, load_lora=self.load_lora, conf_lora=self.conf_lora)
         elif self.model.startswith("gguf:"):
             from aquilesimage.utils.gguf_utils import verify_registry, AQUILES_GGUF_REGISTRY

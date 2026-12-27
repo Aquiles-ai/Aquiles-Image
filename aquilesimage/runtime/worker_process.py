@@ -148,6 +148,8 @@ def _load_pipeline_in_worker(model_name: str, gpu_id: int, config: Dict[str, Any
 
     low_vram = config.get('low_vram', False)
     auto_pipeline = config.get('auto_pipeline', False)
+    reference_pipeline = config.get('model_reference_pipeline')
+    effective_model = reference_pipeline or model_name
     device_map_flux2 = config.get('device_map')
 
     load_lora = config.get('load_lora', False)
@@ -180,16 +182,18 @@ def _load_pipeline_in_worker(model_name: str, gpu_id: int, config: Dict[str, Any
         initializer = ModelPipelineInit(
             model=model_name,
             auto_pipeline=True,
+            reference_pipeline=reference_pipeline,
             dist_inf=False,
             load_lora=load_lora,
             conf_lora=conf_lora,
             mode=mode,
             cpu_offload=cpu_offload
         )
-    elif device_map_flux2 == 'cuda' and model_name == ImageModel.FLUX_2_4BNB:
+    elif device_map_flux2 == 'cuda' and effective_model == ImageModel.FLUX_2_4BNB:
         initializer = ModelPipelineInit(
             model=model_name,
             device_map_flux2='cuda',
+            reference_pipeline=reference_pipeline,
             dist_inf=False,
             load_lora=load_lora,
             conf_lora=conf_lora,
@@ -200,6 +204,7 @@ def _load_pipeline_in_worker(model_name: str, gpu_id: int, config: Dict[str, Any
         initializer = ModelPipelineInit(
             model=model_name,
             low_vram=low_vram,
+            reference_pipeline=reference_pipeline,
             dist_inf=False,
             load_lora=load_lora,
             conf_lora=conf_lora,

@@ -1,6 +1,6 @@
 import typer
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 app = typer.Typer()
 
@@ -29,6 +29,8 @@ def serve(
     host: str = typer.Option("0.0.0.0", help="Host where Aquiles-Image will be executed"),
     port: int = typer.Option(5500, help="Port where Aquiles-Image will be executed"),
     model: Optional[str] = typer.Option(None, help="The model to use for image generation."),
+    served_model_name: Optional[List[str]] = typer.Option(None, "--served-model-name", help="Model name(s) exposed by the API. Repeat the flag or separate names with commas. Requests may use any alias or the canonical model id."),
+    model_reference_pipeline: Optional[str] = typer.Option(None, "--model-reference-pipeline", help="Natively supported image model whose pipeline implementation loads --model (for merged fine-tunes or architecture-compatible checkpoints). Mutually exclusive with --auto-pipeline."),
     api_key: Optional[str] = typer.Option(None, help="API KEY enabled to make requests"),
     max_concurrent_infer: Optional[int] = typer.Option(None, help="Maximum concurrent inferences"),
     block_request: Optional[bool] = typer.Option(None, "--block-request/--no-block-request", help="Block requests during maximum concurrent inferences"),
@@ -68,6 +70,16 @@ def serve(
         err("--public-url must start with http:// or https://")
         raise typer.Exit(code=1)
 
+    if model_reference_pipeline is not None:
+        model_reference_pipeline = model_reference_pipeline.strip()
+        if not model_reference_pipeline:
+            err("--model-reference-pipeline must not be empty")
+            raise typer.Exit(code=1)
+
+    if auto_pipeline is True and model_reference_pipeline is not None:
+        err("--model-reference-pipeline cannot be combined with --auto-pipeline")
+        raise typer.Exit(code=1)
+
     try:
         from aquilesimage.configs import (
             load_config_cli,
@@ -77,6 +89,10 @@ def serve(
         )
         from aquilesimage.models import ConfigsServe
         from aquilesimage.utils import _build_allowed_users
+        from aquilesimage.utils.model_identity import (
+            parse_served_model_names,
+            validate_model_identity_config,
+        )
     except ImportError as e:
         err(f"Error importing configuration modules: {e}")
         raise typer.Exit(code=1)
@@ -115,8 +131,49 @@ def serve(
         hint("aquiles-image serve --model <model-id>")
         raise typer.Exit(code=1)
 
+    stored_reference = conf.get("model_reference_pipeline")
+    stored_auto_pipeline = conf.get("auto_pipeline")
+
+    if model_reference_pipeline is not None:
+        final_reference = model_reference_pipeline
+        final_auto_pipeline = auto_pipeline if auto_pipeline is not None else False
+    else:
+        final_reference = stored_reference
+        final_auto_pipeline = auto_pipeline if auto_pipeline is not None else stored_auto_pipeline
+        if auto_pipeline is True:
+            final_reference = None
+
+    if served_model_name is not None:
+        try:
+            final_served_model_name = parse_served_model_names(served_model_name)
+        except ValueError as e:
+            err(str(e))
+            raise typer.Exit(code=1)
+        if not final_served_model_name:
+            err("--served-model-name requires at least one non-empty model name")
+            raise typer.Exit(code=1)
+    else:
+        try:
+            final_served_model_name = parse_served_model_names(conf.get("served_model_name"))
+        except ValueError as e:
+            err(str(e))
+            raise typer.Exit(code=1)
+
+    try:
+        final_served_model_name, final_reference = validate_model_identity_config(
+            model=final_model,
+            served_model_name=final_served_model_name,
+            model_reference_pipeline=final_reference,
+            auto_pipeline=final_auto_pipeline,
+        )
+    except ValueError as e:
+        err(str(e))
+        raise typer.Exit(code=1)
+
     config_needs_update = any([
         model is not None,
+        served_model_name is not None,
+        model_reference_pipeline is not None,
         api_key is not None,
         max_concurrent_infer is not None,
         block_request is not None,
@@ -151,12 +208,14 @@ def serve(
 
             updated_conf = ConfigsServe(
                 model=final_model,
+                model_reference_pipeline=final_reference,
+                served_model_name=final_served_model_name or None,
                 allows_api_keys=existing_api_keys,
                 max_concurrent_infer=max_concurrent_infer if max_concurrent_infer is not None else conf.get("max_concurrent_infer"),
                 block_request=block_request if block_request is not None else conf.get("block_request"),
                 load_model=load_model if load_model is not None else conf.get("load_model", True),
                 steps_n=set_steps if set_steps is not None else conf.get("steps_n"),
-                auto_pipeline=auto_pipeline if auto_pipeline is not None else conf.get("auto_pipeline"),
+                auto_pipeline=final_auto_pipeline,
                 device_map=device_map if device_map is not None else conf.get("device_map"),
                 dist_inference=dist_inference if dist_inference is not None else conf.get("dist_inference"),
                 max_batch_size=max_batch_size if max_batch_size is not None else conf.get("max_batch_size"),
@@ -195,7 +254,12 @@ def serve(
         raise typer.Exit(code=1)
 
     effective_load_model = load_model if load_model is not None else conf.get("load_model", True)
-    startup_banner(host, port, final_model, len(conf), dev_mode=effective_load_model is False)
+    startup_banner(
+        host, port, final_model, len(conf),
+        dev_mode=effective_load_model is False,
+        served_model_name=final_served_model_name or None,
+        model_reference_pipeline=final_reference,
+    )
 
     try:
         from aquilesimage.utils.rich_logging import uvicorn_log_config
@@ -303,6 +367,7 @@ def validate():
     try:
         from aquilesimage.configs import load_config_cli
         from aquilesimage.models import ConfigsServe
+        from aquilesimage.utils.model_identity import validate_model_identity_config
     except ImportError as e:
         err(f"Error importing required modules: {e}")
         raise typer.Exit(code=1)
@@ -314,7 +379,13 @@ def validate():
             err("No configuration found.")
             raise typer.Exit(code=1)
 
-        ConfigsServe(**conf)
+        parsed_conf = ConfigsServe(**conf)
+        validate_model_identity_config(
+            model=parsed_conf.model,
+            served_model_name=parsed_conf.served_model_name,
+            model_reference_pipeline=parsed_conf.model_reference_pipeline,
+            auto_pipeline=parsed_conf.auto_pipeline,
+        )
         ok("Configuration is valid.")
 
     except typer.Exit:

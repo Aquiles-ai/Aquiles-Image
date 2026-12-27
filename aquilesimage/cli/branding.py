@@ -64,13 +64,19 @@ def hint(msg: str) -> None:
     info(f"Try: {msg}")
 
 
-def startup_banner(host: str, port: int, model: str, n_settings: int, dev_mode: bool = False) -> None:
+def startup_banner(host: str, port: int, model: str, n_settings: int, dev_mode: bool = False,
+                   served_model_name: list[str] | None = None,
+                   model_reference_pipeline: str | None = None) -> None:
     if not RICH:
         typer.echo(BANNER)
         typer.echo("\nStarting Aquiles-Image server:")
         typer.echo(f"   Host: {host}")
         typer.echo(f"   Port: {port}")
         typer.echo(f"   Model: {model}")
+        if served_model_name:
+            typer.echo(f"   Served as: {', '.join(served_model_name)}")
+        if model_reference_pipeline:
+            typer.echo(f"   Reference pipeline: {model_reference_pipeline}")
         typer.echo(f"   Config: {n_settings} settings loaded")
         if dev_mode:
             typer.echo("\nDev mode enabled — model loading skipped, responses are mocked")
@@ -92,6 +98,10 @@ def startup_banner(host: str, port: int, model: str, n_settings: int, dev_mode: 
     t.add_row("host", str(host))
     t.add_row("port", str(port))
     t.add_row("model", Text(model, style="bold white"))
+    if served_model_name:
+        t.add_row("served", Text(", ".join(served_model_name), style="bold white"))
+    if model_reference_pipeline:
+        t.add_row("ref pipe", Text(model_reference_pipeline, style="bold white"))
     t.add_row("config", f"{n_settings} settings loaded")
     console.print(t)
     console.print()

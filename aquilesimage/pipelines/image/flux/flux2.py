@@ -20,9 +20,11 @@ logger_p = setup_colored_logger("Aquiles-Image-Pipelines", logging.DEBUG)
 class PipelineFlux2(BasePipeline):
     def __init__(self, model_path: str | None = None, low_vram: bool = False, 
                 device_map: str | None = None, dist_inf: bool = False,
-                load_lora: bool = False, conf_lora: LoRAConfig | None = None):
+                load_lora: bool = False, conf_lora: LoRAConfig | None = None,
+                reference_model: str | None = None):
 
         self.model_path = model_path or os.getenv("MODEL_PATH")
+        self.reference_model = reference_model or self.model_path
         self.dist_inf = dist_inf
         if self.dist_inf and device_map == "cpu":
             raise ValueError("Distributed inference is only available for full CUDA loading; CPU loading cannot be used.")
@@ -105,14 +107,14 @@ class PipelineFlux2(BasePipeline):
         self.pipeline.enable_model_cpu_offload()
 
     def enable_flash_attn(self):
-        if self.model_path == "black-forest-labs/FLUX.2-dev":
+        if self.reference_model == "black-forest-labs/FLUX.2-dev":
             super().enable_flash_attn()
         else:
             logger_p.info("Skip FlashAttention")
 
     def optimization(self):
         try:
-            if self.model_path == "black-forest-labs/FLUX.2-dev":
+            if self.reference_model == "black-forest-labs/FLUX.2-dev":
                 if getattr(self, "load_lora", False):
                     logger_p.info("Skipping QKV fusion (LoRA active: fusing after injection can silence the adapter)")
                 else:

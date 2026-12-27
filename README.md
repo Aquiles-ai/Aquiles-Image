@@ -352,6 +352,38 @@ aquiles-image serve \
 - ⚠️ Slower inference than native implementations
 - ⚠️ Experimental - may have stability issues
 
+### Reference Pipeline - Run Merged Fine-Tunes with Native Implementations
+
+Load a **merged fine-tune** (a full checkpoint with the fine-tune weights already merged, not an unmerged LoRA/PEFT adapter) using the optimized pipeline implementation of a natively supported image model. Model weights are loaded from `--model`, while the pipeline implementation, optimizations, and API behavior are selected by `--model-reference-pipeline`:
+
+```bash
+aquiles-image serve \
+  --model "org/my-flux-merged-finetune" \
+  --model-reference-pipeline "black-forest-labs/FLUX.1-dev"
+```
+
+- `--model` must be a complete merged fine-tune or architecture-compatible checkpoint (full pipeline components compatible with the reference). To apply a LoRA adapter on top of a base model instead, use `--load-lora` / `--lora-config`.
+- The reference must be a natively supported image model (video models, GGUF models, and Krea2-LoRA style entries are not accepted).
+- A natively supported `--model` does not need this flag; using a different reference with a native model is rejected.
+- Cannot be combined with `--auto-pipeline`. Works in single-device and distributed mode.
+- The effective model behaves like its reference through the API (edit support, defaults, `/model/type`), while `/v1/configs` and `/health` still report the loaded model id.
+
+### Served Model Names - Expose Public Model Aliases
+
+Publish one or more friendly model names through the OpenAI-compatible API while keeping the real model id internal. Repeat the flag or separate names with commas:
+
+```bash
+aquiles-image serve \
+  --model "org/my-flux-finetune" \
+  --model-reference-pipeline "black-forest-labs/FLUX.1-dev" \
+  --served-model-name "flux-finetune" \
+  --served-model-name "my-image-model"
+```
+
+- `/v1/models` lists only the configured aliases; without `--served-model-name` it lists the canonical model id.
+- Requests may use any alias or the canonical loaded model id. Unserved model names return an OpenAI `404` error with `code: "model_not_found"`.
+- Both options persist in the CLI configuration and are included in `GET /v1/configs` and `/health`.
+
 ### LoRA Support
 
 Load any LoRA from HuggingFace or a local path by passing a JSON config file at startup. Compatible with all native image models and AutoPipeline.
