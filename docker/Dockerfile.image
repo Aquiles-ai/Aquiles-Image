@@ -23,13 +23,16 @@ ENV HF_XET_HIGH_PERFORMANCE=1
 
 ENV UV_BREAK_SYSTEM_PACKAGES=1
 
+ENV PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
 WORKDIR /app
 
 RUN uv pip install --system --python ${PYTHON_VERSION} \
-    torch==${TORCH_VERSION} torchvision \
+    --index-url https://download.pytorch.org/whl/cu130 \
+    torch==${TORCH_VERSION} torchvision==0.24.0 \
     && rm -rf /root/.cache/uv
 
-RUN uv pip install --system --python ${PYTHON_VERSION} "kernels<0.15.1" transformers==5.27.1 https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.8.2/flash_attn_3-3.0.0+cu130torch2.9gite2743ab-cp39-abi3-linux_x86_64.whl \
+RUN uv pip install --system --python ${PYTHON_VERSION} transformers==5.27.1 https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.8.2/flash_attn_3-3.0.0+cu130torch2.9gite2743ab-cp39-abi3-linux_x86_64.whl \
     && rm -rf /root/.cache/uv
 
 RUN if [ "$FROM_SOURCE" = "true" ]; then \
