@@ -40,6 +40,14 @@ app = modal.App("hypekernels-cpu-validation")
 
 @app.function(image=image, timeout=900)
 def run_tests() -> int:
+    subprocess.run(
+        ["git", "-C", "/workspace", "fetch", "--depth", "1", "origin", BRANCH],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", "/workspace", "reset", "--hard", "FETCH_HEAD"],
+        check=True,
+    )
     env = dict(os.environ)
     env["PYTHONPATH"] = "/workspace"
     env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
