@@ -938,4 +938,4 @@ def test_engine_missing_adapter_still_legacy_compatible():
     # BatchPipeline without an engine keeps the original attributes untouched.
     bp = BatchPipeline(request_scoped_pipeline=lambda **kwargs: None)
     assert bp.hypekernels is None
-    assert "total_requests" in bp.get_stats_text()
+    assert "Total Requests" in bp.get_stats_text()

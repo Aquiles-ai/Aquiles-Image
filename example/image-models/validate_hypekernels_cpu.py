@@ -18,6 +18,7 @@ image = (
     )
     .uv_pip_install(
         "transformers==5.14.1",
+        "git+https://github.com/huggingface/diffusers.git",
         "pytest",
         "pydantic>=2",
         "fastapi",
