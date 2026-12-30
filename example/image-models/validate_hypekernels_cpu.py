@@ -1,13 +1,14 @@
-"""Run the HypeKernels CPU test suite in Modal from the pushed branch."""
+"""Run the HypeKernels CPU suite in Modal against the PyPI release."""
 
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import modal
 
-BRANCH = "feature-the-continuous-batching-engine-is-being-added"
-REPO_URL = "https://github.com/Aquiles-ai/Aquiles-Image.git"
+AQUILES_VERSION = "0.9.5"
+TEST_FILE = Path(__file__).resolve().parents[2] / "test" / "test_hypekernels.py"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -19,6 +20,7 @@ image = (
     .uv_pip_install(
         "transformers==5.14.1",
         "git+https://github.com/huggingface/diffusers.git",
+        f"aquiles-image=={AQUILES_VERSION}",
         "pytest",
         "pydantic>=2",
         "fastapi",
@@ -30,9 +32,7 @@ image = (
         "aiofiles",
         "rich",
     )
-    .run_commands(
-        f"git clone --depth 1 --branch {BRANCH} --single-branch {REPO_URL} /workspace"
-    )
+    .add_local_file(str(TEST_FILE), "/opt/test_hypekernels.py")
 )
 
 app = modal.App("hypekernels-cpu-validation")
@@ -40,21 +40,11 @@ app = modal.App("hypekernels-cpu-validation")
 
 @app.function(image=image, timeout=900)
 def run_tests() -> int:
-    subprocess.run(
-        ["git", "-C", "/workspace", "fetch", "--depth", "1", "origin", BRANCH],
-        check=True,
-    )
-    subprocess.run(
-        ["git", "-C", "/workspace", "reset", "--hard", "FETCH_HEAD"],
-        check=True,
-    )
     env = dict(os.environ)
-    env["PYTHONPATH"] = "/workspace"
     env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     env.setdefault("TOKENIZERS_PARALLELISM", "false")
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "test/test_hypekernels.py"],
-        cwd="/workspace",
+        [sys.executable, "-m", "pytest", "-q", "/opt/test_hypekernels.py"],
         env=env,
     )
     return result.returncode

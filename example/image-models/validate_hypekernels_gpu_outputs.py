@@ -2,8 +2,7 @@
 
 import modal
 
-BRANCH = "feature-the-continuous-batching-engine-is-being-added"
-REPO_URL = "https://github.com/Aquiles-ai/Aquiles-Image.git"
+AQUILES_VERSION = "0.9.5"
 MODEL_NAME = "stabilityai/stable-diffusion-3.5-medium"
 
 aquiles_image = (
@@ -18,15 +17,12 @@ aquiles_image = (
         "torch==2.11",
         "git+https://github.com/huggingface/diffusers.git",
         "transformers==5.14.1",
-        f"git+{REPO_URL}@{BRANCH}",
+        f"aquiles-image=={AQUILES_VERSION}",
         "https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.4/flash_attn-2.8.3+cu130torch2.11-cp312-cp312-linux_x86_64.whl",
         "kernels",
         "rich",
     )
-    .run_commands(
-        f"git clone --depth 1 --branch {BRANCH} --single-branch {REPO_URL} /workspace"
-    )
-    .env({"HF_XET_HIGH_PERFORMANCE": "1", "PYTHONPATH": "/workspace"})
+    .env({"HF_XET_HIGH_PERFORMANCE": "1"})
 )
 
 hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=True)
@@ -55,26 +51,10 @@ OUTPUT_DIR = f"/root/.local/share{OUTPUT_SUBDIR}"
     },
 )
 def run_output_comparison():
-    import subprocess
+    from importlib.metadata import version as package_version
 
-    subprocess.run(
-        ["git", "-C", "/workspace", "fetch", "--depth", "1", "origin", BRANCH],
-        check=True,
-    )
-    subprocess.run(
-        ["git", "-C", "/workspace", "reset", "--hard", "FETCH_HEAD"],
-        check=True,
-    )
-    commit = subprocess.check_output(
-        ["git", "-C", "/workspace", "rev-parse", "HEAD"], text=True
-    ).strip()
-    print(f"Validation commit: {commit}")
-
-    import os
-    import sys
-
-    os.chdir("/workspace")
-    sys.path.insert(0, "/workspace")
+    aquiles_version = package_version("aquiles-image")
+    print(f"Validation aquiles-image: {aquiles_version}")
 
     import asyncio
     import dataclasses
@@ -295,7 +275,7 @@ def run_output_comparison():
         "guidance_scale": GUIDANCE,
         "seeds": list(SEEDS),
         "model": MODEL_NAME,
-        "commit": commit,
+        "package_version": aquiles_version,
         "load_s": round(load_s, 3),
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1024**3, 2),
         "vram": vram,
