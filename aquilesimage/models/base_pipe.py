@@ -18,6 +18,13 @@ class BasePipeline(ABC):
     def optimization(self):
         """Applies the optimizations specific to each pipeline."""
 
+    def hypekernels_adapter(self):
+        """Return an optional HypeKernels adapter when this pipeline opts in.
+
+        Pipelines that do not override this keep using the legacy batch path.
+        """
+        return None
+
     def enable_flash_attn(self):
         if self.pipeline is None:
             logger_p.warning("No pipeline loaded, skipping flash attention")
