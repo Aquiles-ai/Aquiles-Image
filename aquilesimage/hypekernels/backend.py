@@ -23,6 +23,35 @@ _UNCACHEABLE = object()
 _CACHE_MISS = object()
 _MAX_EMBEDDING_ENTRY_BYTES = 64 * 1024 * 1024
 _MAX_EMBEDDING_CACHE_BYTES = 256 * 1024 * 1024
+_TOKENIZER_ATTRS = ("tokenizer", "tokenizer_2", "tokenizer_3")
+
+
+class _LockedTokenizer:
+    """Serializes access to a tokenizer shared by concurrent worker threads.
+
+    Fast tokenizers in transformers hold a mutable Rust state and raise
+    ``RuntimeError: Already borrowed`` when two prompts are tokenized at the
+    same time. Encoding the tokenizer call does not touch the model forward,
+    which keeps coalescing intact.
+    """
+
+    def __init__(self, tokenizer: Any, lock: threading.Lock):
+        self._tokenizer = tokenizer
+        self._lock = lock
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return self._tokenizer(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._tokenizer, name)
+        if callable(attr):
+            def locked(*args: Any, **kwargs: Any) -> Any:
+                with self._lock:
+                    return attr(*args, **kwargs)
+
+            return locked
+        return attr
 
 
 def _hashable_key(obj: Any) -> Any:
@@ -246,10 +275,17 @@ class DiffusersBatchBackend(HypeKernelsBackend):
 
         scheduler = self._pipeline.scheduler
         clones = []
+        tokenizer_locks: Dict[int, threading.Lock] = {}
         self.pool_size = max(1, int(self._config.max_num_seqs))
         for _ in range(self.pool_size):
             clone = copy.copy(self._pipeline)
             clone.scheduler = copy.deepcopy(scheduler)
+            for attr in _TOKENIZER_ATTRS:
+                tokenizer = getattr(clone, attr, None)
+                if tokenizer is None or isinstance(tokenizer, _LockedTokenizer):
+                    continue
+                lock = tokenizer_locks.setdefault(id(tokenizer), threading.Lock())
+                setattr(clone, attr, _LockedTokenizer(tokenizer, lock))
             try:
                 clone.set_progress_bar_config(disable=True)
             except Exception:  # noqa: BLE001 - optional diffusers API

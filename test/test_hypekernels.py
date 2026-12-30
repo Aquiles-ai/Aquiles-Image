@@ -496,6 +496,68 @@ def _make_request(loop, request_id="r1", **overrides):
 # ---------------------------------------------------------------------------
 # Adapter validation
 # ---------------------------------------------------------------------------
+def test_backend_serializes_shared_tokenizer_calls():
+    from aquilesimage.hypekernels.backend import _LockedTokenizer
+
+    class SharedTokenizer:
+        model_max_length = 77
+
+        def __init__(self):
+            self._guard = threading.Lock()
+            self.active = 0
+            self.max_active = 0
+
+        def __call__(self, value):
+            with self._guard:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.03)
+            with self._guard:
+                self.active -= 1
+            return value
+
+        def batch_decode(self, value):
+            return self(value)
+
+    pipeline = StableDiffusion3Pipeline()
+    tokenizer = SharedTokenizer()
+    pipeline.tokenizer = tokenizer
+    pipeline.tokenizer_2 = tokenizer
+    backend = DiffusersBatchBackend(
+        pipeline,
+        HypeKernelsConfig(
+            max_num_seqs=2,
+            max_num_images=4,
+            max_num_pixels=8 * 1024 * 1024,
+            fusion_window_ms=5.0,
+        ),
+        StableDiffusion3Adapter(),
+    )
+    backend.prepare()
+    try:
+        clone = backend._copies.get_nowait()
+        assert isinstance(clone.tokenizer, _LockedTokenizer)
+        assert clone.tokenizer.model_max_length == 77
+        results = [None, None]
+
+        def worker(index, wrapped):
+            results[index] = wrapped.batch_decode(f"p{index}")
+
+        threads = [
+            threading.Thread(target=worker, args=(0, clone.tokenizer)),
+            threading.Thread(target=worker, args=(1, clone.tokenizer_2)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        assert results == ["p0", "p1"]
+        assert tokenizer.max_active == 1
+        assert results and clone.tokenizer("direct") == "direct"
+    finally:
+        backend.close()
+
+
 def test_sd3_adapter_validation_and_launch_capabilities():
     adapter = StableDiffusion3Adapter()
     pipeline = StableDiffusion3Pipeline()

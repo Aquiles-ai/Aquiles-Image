@@ -103,8 +103,8 @@ def run_gpu_validation():
         max_num_images=4,
         max_num_pixels=4 * 1024 * 1024,
         delay_ms=20.0,
-        fusion_window_ms=50.0,
-        text_fusion_window_ms=50.0,
+        fusion_window_ms=100.0,
+        text_fusion_window_ms=100.0,
         coalesce_text_encoder=True,
         embedding_cache_size=8,
         vae_decode_overlap=True,
@@ -120,6 +120,7 @@ def run_gpu_validation():
     guidance = 4.0
     prompt_a = "a red fox sitting in a snowy forest, soft daylight"
     prompt_b = "a blue ceramic teapot on a wooden table, studio photo"
+    prompt_c = "an orange sailboat on a calm lake at sunset, wide shot"
     seed = 1234
 
     def as_array(image) -> np.ndarray:
@@ -185,18 +186,7 @@ def run_gpu_validation():
             results["hk_single_vs_legacy_mean_abs"] = mean_abs(hk_single, legacy_ref)
 
             started = time.perf_counter()
-            hk_a, hk_b = await asyncio.gather(
-                bp.submit(
-                    prompt=prompt_a,
-                    height=height,
-                    width=width,
-                    num_inference_steps=steps,
-                    device="cuda",
-                    timeout=300.0,
-                    num_images_per_prompt=1,
-                    seed=seed,
-                    guidance_scale=guidance,
-                ),
+            hk_b, hk_c = await asyncio.gather(
                 bp.submit(
                     prompt=prompt_b,
                     height=height,
@@ -208,14 +198,39 @@ def run_gpu_validation():
                     seed=seed + 1,
                     guidance_scale=guidance,
                 ),
+                bp.submit(
+                    prompt=prompt_c,
+                    height=height,
+                    width=width,
+                    num_inference_steps=steps,
+                    device="cuda",
+                    timeout=300.0,
+                    num_images_per_prompt=1,
+                    seed=seed + 2,
+                    guidance_scale=guidance,
+                ),
             )
             results["hk_concurrent_2_s"] = round(time.perf_counter() - started, 3)
-            assert isinstance(hk_a, Image.Image), type(hk_a)
             assert isinstance(hk_b, Image.Image), type(hk_b)
-            results["hk_concurrent_a_vs_legacy_mean_abs"] = mean_abs(hk_a, legacy_ref)
-            results["hk_concurrent_a_vs_single_mean_abs"] = mean_abs(hk_a, hk_single)
-            results["hk_concurrent_ab_mean_abs"] = mean_abs(hk_a, hk_b)
+            assert isinstance(hk_c, Image.Image), type(hk_c)
+            results["hk_concurrent_bc_mean_abs"] = mean_abs(hk_b, hk_c)
             results["stats_after_concurrent"] = engine.stats()
+
+            started = time.perf_counter()
+            hk_repeat = await bp.submit(
+                prompt=prompt_b,
+                height=height,
+                width=width,
+                num_inference_steps=steps,
+                device="cuda",
+                timeout=300.0,
+                num_images_per_prompt=1,
+                seed=seed + 1,
+                guidance_scale=guidance,
+            )
+            results["hk_repeat_s"] = round(time.perf_counter() - started, 3)
+            results["hk_repeat_vs_concurrent_mean_abs"] = mean_abs(hk_repeat, hk_b)
+            assert results["hk_repeat_vs_concurrent_mean_abs"] < 0.02, results
 
             started = time.perf_counter()
             hk_multi = await bp.submit(
@@ -265,13 +280,21 @@ def run_gpu_validation():
     results["load_s"] = round(load_s, 3)
     results["commit"] = commit
 
-    denoise = results["stats_after_concurrent"].get("fusion", {}).get("denoise", {})
+    print("RESULTS " + json.dumps(results, indent=2, default=str))
+
+    fusion = results["stats_after_concurrent"].get("fusion", {})
+    denoise = fusion.get("denoise", {})
+    text_fusion = {
+        key: value
+        for key, value in fusion.items()
+        if key.startswith("text.") and isinstance(value, dict)
+    }
     assert denoise.get("fused_calls", 0) >= 1, denoise
     assert denoise.get("max_group_rows", 0) >= 4, denoise
+    assert any(
+        value.get("fused_calls", 0) >= 1 for value in text_fusion.values()
+    ), text_fusion
     assert results["hk_single_vs_legacy_mean_abs"] < 0.05, results
-    assert results["hk_concurrent_a_vs_legacy_mean_abs"] < 0.1, results
-
-    print("RESULTS " + json.dumps(results, indent=2, default=str))
     return results
 
 
