@@ -505,6 +505,61 @@ Check whether it actually engaged with `GET /v1/configs`: `cpu_offload` shows th
 >
 > ⚠️ For `stable-diffusion-3.5-large` on GPUs with 16 GB of VRAM, model offloading may not be enough since the full transformer is moved to GPU during execution. Use the `-medium` variant for that VRAM range.
 
+### HypeKernels - Opt-In Continuous Batching (SD3/SD3.5 Text-to-Image)
+
+HypeKernels is an optional continuous batching engine for single-device text-to-image serving. It dynamically coalesces concurrent requests at the denoiser and text encoder forward level instead of only grouping requests with identical parameters up front. It is **disabled by default**: the legacy `BatchPipeline` remains the default path and the automatic fallback.
+
+```bash
+aquiles-image serve \
+  --model "stabilityai/stable-diffusion-3.5-medium" \
+  --hypekernels
+```
+
+**How it works:**
+- Eligible requests are routed directly from `BatchPipeline.submit()` to HypeKernels; they skip legacy batch grouping. Ineligible requests (e.g. `output_type` other than `pil`, img2img, callbacks, multi-prompt lists, prompt embeddings or latents) fall back to the legacy batch path.
+- Each request keeps its own scheduler and generator while modules and weights are shared. Concurrent requests can fuse compatible in-phase denoiser forwards (CFG rows) and, optionally, text encoder forwards within the fusion windows; otherwise they run solo.
+- Prompt embeddings are cached with a bounded LRU cache (per-entry and total byte limits) when `embedding_cache_size > 0`. On CUDA, VAE decoding can overlap on a side stream.
+- If a fused forward runs out of memory, HypeKernels retries the calls solo and backs off fused execution briefly instead of failing the requests.
+
+**Tuning options (defaults shown):**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--hypekernels` / `--no-hypekernels` | off | Enable HypeKernels for supported pipelines |
+| `--hypekernels-max-num-seqs` | `4` | Maximum concurrent requests admitted |
+| `--hypekernels-max-num-images` | `16` | Maximum images in flight |
+| `--hypekernels-max-num-pixels` | `8388608` | Maximum requested pixels in flight |
+| `--hypekernels-delay-ms` | `10.0` | Initial admission wait to collect concurrent requests |
+| `--hypekernels-fusion-window-ms` | `5.0` | Denoiser forward fusion window |
+| `--hypekernels-text-fusion-window-ms` | `2.0` | Text encoder forward fusion window |
+| `--hypekernels-coalesce-text-encoder` / `--no-hypekernels-coalesce-text-encoder` | on | Fuse concurrent text encoder forwards |
+| `--hypekernels-embedding-cache-size` | `16` | Prompt embedding cache entries (`0` disables) |
+| `--hypekernels-vae-decode-overlap` / `--no-hypekernels-vae-decode-overlap` | on | Overlap CUDA VAE decode on a side stream |
+
+**Requirements and limitations:**
+- Initial scope is single-device SD3/SD3.5 text-to-image (`StableDiffusion3Pipeline` via `PipelineSD3`). Distributed inference, CPU offloading, launch-time LoRA, compiled/quantized/PEFT modules and accelerate offload hooks are not supported: those configurations log a warning and keep using the legacy path.
+- HypeKernels does not require `torch.compile`; diffusers optimizations (attention backend, `channels_last`, VAE slicing/tiling, schedulers) are preserved.
+- Both paths are serialized on the GPU through a shared execution gate, so legacy and HypeKernels requests never run on the device at the same time.
+- Runtime counters are exposed under `hypekernels` in `GET /stats` (fusion stats, embedding cache hits/misses, OOM backoffs, latency).
+
+**Validation (SD3.5 Medium, 1x L40S, fp16, 512x512, 40 steps, guidance 4.0):**
+
+Peak VRAM measured with PyTorch's allocator in the same process (GB):
+
+| Phase | Peak allocated | Peak reserved |
+| --- | ---: | ---: |
+| Model loaded (idle) | 17.07 | 17.33 |
+| Legacy single image | 17.93 | 18.35 |
+| Legacy `n=2` batch (2 images) | 18.29 | 18.92 |
+| HypeKernels single (cold cache) | 17.99 | 18.41 |
+| HypeKernels fused pair (2 concurrent requests) | 18.00 | 18.47 |
+
+- Engine startup adds no significant VRAM (~9 MB allocated over the loaded model).
+- The fused pair peaks **~0.28 GB below** the legacy `n=2` batch (4 CFG rows in both cases), so coalescing does not add memory overhead; versus a single legacy request, the expected cost of a 2-image batch is ~0.07 GB.
+- Live allocated memory after the fused pair returns to idle is ~17.16 GB (+~78 MB over the loaded model), including the bounded embedding cache (5.46 MB for this prompt) and runtime state.
+
+> ⚠️ HypeKernels is experimental and opt-in. The existing `BatchPipeline` behavior remains unchanged when the flag is off.
+
 ### Dev Mode - Test Without Loading Models
 
 Perfect for development, testing, and CI/CD:

@@ -100,3 +100,8 @@ class PipelineSD3(BasePipeline):
     def optimization(self):
         pass
 
+    def hypekernels_adapter(self):
+        from aquilesimage.hypekernels.adapter import StableDiffusion3Adapter
+
+        return StableDiffusion3Adapter()
+

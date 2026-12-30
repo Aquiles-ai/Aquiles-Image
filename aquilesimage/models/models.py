@@ -409,6 +409,16 @@ class ConfigsServe(BaseModel):
     inductor_cache_dir: str | None = Field(default=None, description="Base directory for the torch inductor / HyperKernels compilation cache. A versioned subdirectory per toolchain+model is created inside.")
     image_dir: str | None = Field(default=None, description="Directory where generated images are stored. Defaults to AQUILES_IMAGE_DIR or the system temp directory.")
     public_url: str | None = Field(default=None, description="Public base URL used to build image links. Defaults to the request Host header.")
+    hypekernels: bool | None = Field(default=False, description="Enable HypeKernels continuous batching when the loaded pipeline opts in (initially SD3/SD3.5 text-to-image). Falls back to the legacy path when unsupported.")
+    hypekernels_max_num_seqs: int | None = Field(default=4, description="Maximum concurrent requests admitted by HypeKernels")
+    hypekernels_max_num_images: int | None = Field(default=16, description="Maximum images in flight in HypeKernels")
+    hypekernels_max_num_pixels: int | None = Field(default=8 * 1024 * 1024, description="Maximum requested pixels in flight in HypeKernels")
+    hypekernels_delay_ms: float | None = Field(default=10.0, description="Initial admission wait (ms) when the HypeKernels batch is empty")
+    hypekernels_fusion_window_ms: float | None = Field(default=5.0, description="Denoiser forward fusion window (ms) for HypeKernels")
+    hypekernels_text_fusion_window_ms: float | None = Field(default=2.0, description="Text encoder forward fusion window (ms) for HypeKernels")
+    hypekernels_coalesce_text_encoder: bool | None = Field(default=True, description="Coalesce concurrent text encoder forwards in HypeKernels")
+    hypekernels_embedding_cache_size: int | None = Field(default=16, description="LRU entries for prompt embedding cache in HypeKernels (0 disables)")
+    hypekernels_vae_decode_overlap: bool | None = Field(default=True, description="Overlap CUDA VAE decode on a side stream in HypeKernels")
 
 class ServerConfigs(BaseModel):
     """Whitelist of runtime config values exposed by GET /v1/configs. Never include secrets here."""
@@ -439,6 +449,16 @@ class ServerConfigs(BaseModel):
     hyperkernels_cache_key: str | None = Field(default=None)
     image_dir: str | None = Field(default=None)
     public_url: str | None = Field(default=None)
+    hypekernels: bool = Field(default=False)
+    hypekernels_max_num_seqs: int = Field(default=4)
+    hypekernels_max_num_images: int = Field(default=16)
+    hypekernels_max_num_pixels: int = Field(default=8 * 1024 * 1024)
+    hypekernels_delay_ms: float = Field(default=10.0)
+    hypekernels_fusion_window_ms: float = Field(default=5.0)
+    hypekernels_text_fusion_window_ms: float = Field(default=2.0)
+    hypekernels_coalesce_text_encoder: bool = Field(default=True)
+    hypekernels_embedding_cache_size: int = Field(default=16)
+    hypekernels_vae_decode_overlap: bool = Field(default=True)
     versions: dict[str, str | None] = Field(default_factory=dict)
 
 class LoRAConfig(BaseModel):

@@ -57,8 +57,10 @@ class BatchPipeline:
         is_dist: bool = False,
         device_ids: Optional[List[str]] = None,
         max_batch_sizes: Optional[List[int]] = None,
+        hypekernels_engine: Any = None,
     ):
         self.pipeline = request_scoped_pipeline
+        self.hypekernels = hypekernels_engine
         self.work_queues = work_queues
         self.result_queues = result_queues
         
@@ -110,6 +112,15 @@ class BatchPipeline:
         logger.info(f"  worker_sleep={worker_sleep}s")
 
     async def start(self):
+        if self.hypekernels is not None:
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self.hypekernels.start)
+                logger.info("HypeKernels engine started")
+                logger.info(self.hypekernels.stats_text())
+            except Exception as e:
+                logger.error(f"HypeKernels engine failed to start ({e}); falling back to legacy batch path")
+                self.hypekernels = None
+
         if self.worker_task is None:
             self.worker_task = asyncio.create_task(self._batch_worker_loop())
             logger.info("Batch worker started")
@@ -181,6 +192,31 @@ class BatchPipeline:
     ) -> Any:
         req_id = request_id or str(uuid.uuid4())[:8]
 
+        if self.hypekernels is not None and not self.is_dist:
+            reason = self.hypekernels.accepts_result(
+                prompt=prompt,
+                image=image,
+                height=height,
+                width=width,
+                num_inference_steps=num_inference_steps,
+                num_images_per_prompt=num_images_per_prompt,
+                seed=seed,
+                generate_kwargs=kwargs,
+            )
+            if reason is None:
+                return await self._submit_hypekernels(
+                    req_id=req_id,
+                    prompt=prompt,
+                    height=height,
+                    width=width,
+                    num_inference_steps=num_inference_steps,
+                    num_images_per_prompt=num_images_per_prompt,
+                    seed=seed,
+                    timeout=timeout,
+                    kwargs=kwargs,
+                )
+            logger.debug(f"Request {req_id} uses legacy batch path: {reason}")
+
         logger.info(f"submit (BatchPipeline) - req_id:{req_id} num_images_per_prompt:{num_images_per_prompt}")
         
         request = PendingRequest(
@@ -219,6 +255,65 @@ class BatchPipeline:
         except asyncio.TimeoutError:
             logger.error(f"Request {req_id} timed out after {timeout}s")
             raise
+
+    async def _submit_hypekernels(
+        self,
+        *,
+        req_id: str,
+        prompt: str,
+        height: int,
+        width: int,
+        num_inference_steps: int,
+        num_images_per_prompt: int,
+        seed: int | None,
+        timeout: float,
+        kwargs: Dict[str, Any],
+    ):
+        engine = self.hypekernels
+        logger.info(
+            f"Request {req_id} routed to HypeKernels "
+            f"(n={num_images_per_prompt}, {height}x{width}, steps={num_inference_steps})"
+        )
+        async with self.lock:
+            self.total_requests += 1
+        try:
+            images = await asyncio.wait_for(
+                engine.submit(
+                    prompt=prompt,
+                    height=height,
+                    width=width,
+                    num_inference_steps=num_inference_steps,
+                    num_images_per_prompt=num_images_per_prompt,
+                    seed=seed,
+                    request_id=req_id,
+                    generate_kwargs=kwargs,
+                ),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            async with self.stats_lock:
+                self.total_failed += 1
+            logger.error(f"Request {req_id} timed out after {timeout}s")
+            raise
+        except Exception:
+            async with self.stats_lock:
+                self.total_failed += 1
+            raise
+        images = list(images or [])
+        expected = int(num_images_per_prompt)
+        if len(images) != expected:
+            async with self.stats_lock:
+                self.total_failed += 1
+            raise RuntimeError(
+                f"CRITICAL: HypeKernels batch size mismatch! "
+                f"Expected {expected} images, got {len(images)}"
+            )
+        async with self.stats_lock:
+            self.total_batches += 1
+            self.total_images += len(images)
+            self.total_complete += 1
+        logger.info(f"Request {req_id} completed by HypeKernels")
+        return images[0] if expected == 1 else images
 
     async def _batch_worker_loop(self):
         logger.info("Batch worker loop started")
@@ -471,8 +566,8 @@ class BatchPipeline:
             
             else:                
                 from fastapi.concurrency import run_in_threadpool
-                
-                def batch_infer():
+
+                def run_inference():
                     seed = params.get('seed', None)
                     total_images = len(prompts) * params.get('num_images_per_prompt', 1)
 
@@ -508,6 +603,13 @@ class BatchPipeline:
                             generator=generators,
                             **shared_params      
                         )
+
+                def batch_infer():
+                    gate = self.hypekernels.execution_gate if self.hypekernels is not None else None
+                    if gate is None:
+                        return run_inference()
+                    with gate:
+                        return run_inference()
 
                 output = await run_in_threadpool(batch_infer)
 
@@ -575,6 +677,13 @@ class BatchPipeline:
                 pass
             logger.info("Batch worker stopped")
 
+        if self.hypekernels is not None:
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self.hypekernels.stop)
+                logger.info("HypeKernels engine stopped")
+            except Exception as e:
+                logger.warning(f"HypeKernels stop error: {e}")
+
     async def get_stats(self) -> dict:
         if self.is_dist:
             dist_stats = self.dist_cor.get_stats_summary()
@@ -605,7 +714,7 @@ class BatchPipeline:
                 total_requests = self.total_requests
                 processing = self.processing
 
-            return {
+            payload = {
                 "mode": "single-device",
                 "total_requests": total_requests,
                 "total_batches": self.total_batches,
@@ -616,12 +725,15 @@ class BatchPipeline:
                 "processing": processing,
                 "available": not processing
             }
+            if self.hypekernels is not None:
+                payload["hypekernels"] = self.hypekernels.stats()
+            return payload
     
     def get_stats_text(self) -> str:
         if self.is_dist:
             return self.dist_cor.get_stats_text()
         else:
-            return (
+            text = (
                 f"\nBatch Pipeline Status (Single-Device):\n"
                 f"  Total Requests: {self.total_requests}\n"
                 f"  Total Batches: {self.total_batches}\n"
@@ -631,3 +743,6 @@ class BatchPipeline:
                 f"  Failed: {self.total_failed}\n"
                 f"  Processing: {self.processing}"
             )
+            if self.hypekernels is not None:
+                text += self.hypekernels.stats_text()
+            return text

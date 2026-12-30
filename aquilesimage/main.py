@@ -127,6 +127,16 @@ class AppConfig:
     inductor_cache_base: Optional[str] = None
     inductor_cache_dir: Optional[str] = None
     hyperkernels_cache_key: Optional[str] = None
+    hypekernels: bool = False
+    hypekernels_max_num_seqs: int = 4
+    hypekernels_max_num_images: int = 16
+    hypekernels_max_num_pixels: int = 8 * 1024 * 1024
+    hypekernels_delay_ms: float = 10.0
+    hypekernels_fusion_window_ms: float = 5.0
+    hypekernels_text_fusion_window_ms: float = 2.0
+    hypekernels_coalesce_text_encoder: bool = True
+    hypekernels_embedding_cache_size: int = 16
+    hypekernels_vae_decode_overlap: bool = True
 
     @property
     def effective_model(self) -> str:
@@ -223,7 +233,7 @@ def _load_lora_conf(cfg: AppConfig):
     return None
 
 
-def _init_batch_pipeline(request_scoped_pipe, device_ids, cfg: AppConfig, work_queues=None, result_queues=None, is_dist=False) -> BatchPipeline:
+def _init_batch_pipeline(request_scoped_pipe, device_ids, cfg: AppConfig, work_queues=None, result_queues=None, is_dist=False, hypekernels_engine=None) -> BatchPipeline:
     return BatchPipeline(
         request_scoped_pipeline=request_scoped_pipe,
         work_queues=work_queues,
@@ -233,7 +243,116 @@ def _init_batch_pipeline(request_scoped_pipe, device_ids, cfg: AppConfig, work_q
         worker_sleep=cfg.worker_sleep,
         is_dist=is_dist,
         device_ids=device_ids or None,
+        hypekernels_engine=hypekernels_engine,
     )
+
+
+def _build_hypekernels_engine(pipeline_wrapper, cfg: AppConfig):
+    if not cfg.hypekernels:
+        return None
+    try:
+        getter = getattr(pipeline_wrapper, "hypekernels_adapter", None)
+        adapter = getter() if callable(getter) else None
+    except Exception as exc:
+        logger.warning(
+            "HypeKernels adapter detection failed for '%s' (%s); using legacy batch path",
+            cfg.effective_model,
+            exc,
+        )
+        return None
+    if adapter is None:
+        logger.warning(
+            "HypeKernels requested but pipeline '%s' does not opt in; using legacy batch path",
+            cfg.effective_model,
+        )
+        return None
+    if cfg.dist_inference:
+        logger.warning("HypeKernels is single-device only; using distributed path")
+        return None
+    from aquilesimage.hypekernels import (
+        HypeKernelsConfig,
+        HypeKernelsEngine,
+        LaunchCapabilities,
+    )
+
+    try:
+        hconf = HypeKernelsConfig(
+            enabled=True,
+            max_num_seqs=cfg.hypekernels_max_num_seqs,
+            max_num_images=cfg.hypekernels_max_num_images,
+            max_num_pixels=cfg.hypekernels_max_num_pixels,
+            delay_ms=cfg.hypekernels_delay_ms,
+            fusion_window_ms=cfg.hypekernels_fusion_window_ms,
+            text_fusion_window_ms=cfg.hypekernels_text_fusion_window_ms,
+            coalesce_text_encoder=cfg.hypekernels_coalesce_text_encoder,
+            embedding_cache_size=cfg.hypekernels_embedding_cache_size,
+            vae_decode_overlap=cfg.hypekernels_vae_decode_overlap,
+        )
+    except ValueError as exc:
+        logger.warning("Invalid HypeKernels configuration (%s); using legacy batch path", exc)
+        return None
+
+    launch = LaunchCapabilities(
+        cpu_offload=bool(cfg.cpu_offload or getattr(pipeline_wrapper, "cpu_offload_enabled", False)),
+        load_lora=bool(cfg.load_lora),
+        dist_inf=bool(cfg.dist_inference),
+        mode=cfg.mode,
+    )
+    try:
+        engine = HypeKernelsEngine(
+            pipeline_wrapper.pipeline,
+            adapter,
+            hconf,
+            launch=launch,
+        )
+    except Exception as exc:
+        logger.warning(
+            "HypeKernels initialization failed for '%s' (%s); using legacy batch path",
+            cfg.effective_model,
+            exc,
+        )
+        return None
+    if not engine.available:
+        logger.warning(
+            "HypeKernels disabled for '%s': %s. Using legacy batch path.",
+            cfg.effective_model,
+            engine.unavailable_reason,
+        )
+        return None
+    logger.info(hconf.describe())
+    return engine
+
+
+def _config_bool(raw: Dict[str, Any], key: str, default: bool) -> bool:
+    value = raw.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+    logger.warning("Invalid boolean config %s=%r; using %r", key, value, default)
+    return default
+
+
+def _config_number(raw: Dict[str, Any], key: str, default: Any, cast):
+    value = raw.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        logger.warning("Invalid numeric config %s=%r; using %r", key, value, default)
+        return default
+    try:
+        return cast(value)
+    except (TypeError, ValueError):
+        logger.warning("Invalid numeric config %s=%r; using %r", key, value, default)
+        return default
 
 
 def _load_video_pipeline(cfg: AppConfig):
@@ -306,7 +425,8 @@ def _load_single_pipeline(cfg: AppConfig, conf_lora):
             "Check that the model is supported and that a CUDA/MPS device is available."
         )
 
-    bp = _init_batch_pipeline(pipeline.pipeline, [], cfg)
+    hypekernels_engine = _build_hypekernels_engine(pipeline, cfg)
+    bp = _init_batch_pipeline(pipeline.pipeline, [], cfg, hypekernels_engine=hypekernels_engine)
     logger.info(f"Model '{cfg.model_name}' loaded successfully")
     if cfg.mode == "piecewise":
         ttc = total_to_compile(cfg.max_batch_size)
@@ -347,6 +467,16 @@ def load_models():
     cfg.public_url = raw.get("public_url") or None
     cfg.image_dir = raw.get("image_dir") or None
     cfg.inductor_cache_base = raw.get("inductor_cache_dir") or None
+    cfg.hypekernels = _config_bool(raw, "hypekernels", False)
+    cfg.hypekernels_max_num_seqs = _config_number(raw, "hypekernels_max_num_seqs", 4, int)
+    cfg.hypekernels_max_num_images = _config_number(raw, "hypekernels_max_num_images", 16, int)
+    cfg.hypekernels_max_num_pixels = _config_number(raw, "hypekernels_max_num_pixels", 8 * 1024 * 1024, int)
+    cfg.hypekernels_delay_ms = _config_number(raw, "hypekernels_delay_ms", 10.0, float)
+    cfg.hypekernels_fusion_window_ms = _config_number(raw, "hypekernels_fusion_window_ms", 5.0, float)
+    cfg.hypekernels_text_fusion_window_ms = _config_number(raw, "hypekernels_text_fusion_window_ms", 2.0, float)
+    cfg.hypekernels_coalesce_text_encoder = _config_bool(raw, "hypekernels_coalesce_text_encoder", True)
+    cfg.hypekernels_embedding_cache_size = _config_number(raw, "hypekernels_embedding_cache_size", 16, int)
+    cfg.hypekernels_vae_decode_overlap = _config_bool(raw, "hypekernels_vae_decode_overlap", True)
 
     allows = raw.get("allows_users") or []
     cfg.allow_users = bool(allows)
@@ -485,15 +615,6 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
-        for obj, attr in [(model_pipeline, "stop"), (model_pipeline, "close")]:
-            fn = getattr(obj, attr, None)
-            if callable(fn):
-                try:
-                    await run_in_threadpool(fn)
-                except Exception as e:
-                    logger.warning(f"Pipeline shutdown error: {e}")
-                break
-
         for task, coro in [
             (video_task_gen, lambda: video_task_gen.stop()),
             (batch_pipeline,  lambda: batch_pipeline.stop()),
@@ -509,6 +630,15 @@ async def lifespan(app: FastAPI):
                 await run_in_threadpool(worker_manager.stop)
             except Exception as e:
                 logger.warning(f"Worker stop error: {e}")
+
+        for obj, attr in [(model_pipeline, "stop"), (model_pipeline, "close")]:
+            fn = getattr(obj, attr, None)
+            if callable(fn):
+                try:
+                    await run_in_threadpool(fn)
+                except Exception as e:
+                    logger.warning(f"Pipeline shutdown error: {e}")
+                break
 
         logger.info("Lifespan shutdown complete")
 
@@ -1057,6 +1187,16 @@ async def get_configs():
         hyperkernels_cache_key=cfg.hyperkernels_cache_key,
         image_dir=cfg.image_dir,
         public_url=cfg.public_url,
+        hypekernels=cfg.hypekernels,
+        hypekernels_max_num_seqs=cfg.hypekernels_max_num_seqs,
+        hypekernels_max_num_images=cfg.hypekernels_max_num_images,
+        hypekernels_max_num_pixels=cfg.hypekernels_max_num_pixels,
+        hypekernels_delay_ms=cfg.hypekernels_delay_ms,
+        hypekernels_fusion_window_ms=cfg.hypekernels_fusion_window_ms,
+        hypekernels_text_fusion_window_ms=cfg.hypekernels_text_fusion_window_ms,
+        hypekernels_coalesce_text_encoder=cfg.hypekernels_coalesce_text_encoder,
+        hypekernels_embedding_cache_size=cfg.hypekernels_embedding_cache_size,
+        hypekernels_vae_decode_overlap=cfg.hypekernels_vae_decode_overlap,
         versions={
             "aquiles_image": _pkg("aquiles-image"),
             "torch": torch.__version__,
