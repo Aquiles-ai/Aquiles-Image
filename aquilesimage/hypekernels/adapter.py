@@ -60,9 +60,17 @@ def _has_peft(module: Any) -> bool:
     try:
         if getattr(module, "peft_config", None):
             return True
-        for name in ("_hf_peft_config_loaded", "active_adapters"):
-            if getattr(module, name, None):
-                return True
+        if getattr(module, "_hf_peft_config_loaded", False):
+            return True
+        active_adapters = getattr(module, "active_adapters", None)
+        if callable(active_adapters):
+            try:
+                if active_adapters():
+                    return True
+            except Exception:  # noqa: BLE001 - diffusers raises when no adapter is loaded
+                pass
+        elif active_adapters:
+            return True
     except Exception:  # noqa: BLE001 - probing optional properties must be safe
         return True
     return False

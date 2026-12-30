@@ -516,6 +516,17 @@ def test_sd3_adapter_validation_and_launch_capabilities():
     assert "quantized" in adapter.validate(pipeline, LaunchCapabilities())
     del pipeline.transformer.config
 
+    def no_loaded_adapters():
+        raise ValueError("No adapter loaded. Please load an adapter first.")
+
+    pipeline.transformer.active_adapters = no_loaded_adapters
+    assert adapter.validate(pipeline, LaunchCapabilities()) is None
+    del pipeline.transformer.active_adapters
+
+    pipeline.transformer.active_adapters = lambda: ["default"]
+    assert "PEFT" in adapter.validate(pipeline, LaunchCapabilities())
+    del pipeline.transformer.active_adapters
+
     pipeline.transformer.peft_config = {"default": object()}
     assert "PEFT" in adapter.validate(pipeline, LaunchCapabilities())
     del pipeline.transformer.peft_config
