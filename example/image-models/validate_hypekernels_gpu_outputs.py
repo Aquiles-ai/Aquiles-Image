@@ -136,9 +136,26 @@ def run_output_comparison():
             "mean_abs_normalized": float(diff.mean() / 255.0),
         }
 
+    def vram_snapshot() -> dict:
+        torch.cuda.synchronize()
+        return {
+            "allocated_gb": round(torch.cuda.memory_allocated() / 1024**3, 3),
+            "reserved_gb": round(torch.cuda.memory_reserved() / 1024**3, 3),
+            "peak_allocated_gb": round(
+                torch.cuda.max_memory_allocated() / 1024**3, 3
+            ),
+            "peak_reserved_gb": round(torch.cuda.max_memory_reserved() / 1024**3, 3),
+        }
+
+    def reset_peak() -> None:
+        gc.collect()
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+
     async def exercise():
         results = {}
         images = {}
+        vram = {"after_load": vram_snapshot()}
 
         legacy_bp = BatchPipeline(
             request_scoped_pipeline=pipeline,
@@ -149,6 +166,7 @@ def run_output_comparison():
         await legacy_bp.start()
         try:
             for seed in SEEDS:
+                reset_peak()
                 started_at = time.perf_counter()
                 image = await legacy_bp.submit(
                     prompt=PROMPT,
@@ -165,10 +183,31 @@ def run_output_comparison():
                 assert isinstance(image, Image.Image), type(image)
                 images[f"legacy_seed{seed}"] = image
                 results[f"legacy_seed{seed}_s"] = round(elapsed, 3)
+                vram[f"legacy_single_seed{seed}"] = vram_snapshot()
+
+            reset_peak()
+            started_at = time.perf_counter()
+            legacy_pair = await legacy_bp.submit(
+                prompt=PROMPT,
+                height=HEIGHT,
+                width=WIDTH,
+                num_inference_steps=STEPS,
+                device="cuda",
+                timeout=600.0,
+                num_images_per_prompt=2,
+                seed=SEEDS[0],
+                guidance_scale=GUIDANCE,
+            )
+            results["legacy_n2_batch_s"] = round(time.perf_counter() - started_at, 3)
+            assert isinstance(legacy_pair, list) and len(legacy_pair) == 2
+            vram["legacy_n2_batch"] = vram_snapshot()
         finally:
             await legacy_bp.stop()
         gc.collect()
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
 
+        reset_peak()
         engine = HypeKernelsEngine(
             pipeline, wrapper.hypekernels_adapter(), hconf, launch=launch
         )
@@ -182,7 +221,9 @@ def run_output_comparison():
         )
         await bp.start()
         assert engine.started is True
+        vram["engine_start"] = vram_snapshot()
         try:
+            reset_peak()
             started_at = time.perf_counter()
             hk_single = await bp.submit(
                 prompt=PROMPT,
@@ -201,7 +242,9 @@ def run_output_comparison():
             assert isinstance(hk_single, Image.Image), type(hk_single)
             images["hypekernels_single_seed1234"] = hk_single
             results["stats_after_single"] = engine.stats()
+            vram["hk_single_cold"] = vram_snapshot()
 
+            reset_peak()
             started_at = time.perf_counter()
             fused_results = await asyncio.gather(
                 bp.submit(
@@ -232,11 +275,15 @@ def run_output_comparison():
                 assert isinstance(image, Image.Image), type(image)
                 images[f"hypekernels_fused_seed{seed}"] = image
             results["stats_after_fused_pair"] = engine.stats()
+            vram["hk_fused_pair"] = vram_snapshot()
+            gc.collect()
+            torch.cuda.synchronize()
+            vram["hk_fused_pair_idle_after"] = vram_snapshot()
         finally:
             await bp.stop()
-        return results, images
+        return results, images, vram
 
-    results, images = asyncio.run(exercise())
+    results, images, vram = asyncio.run(exercise())
     torch.cuda.synchronize()
 
     ray_of_results = {key: images[key] for key in sorted(images)}
@@ -251,6 +298,25 @@ def run_output_comparison():
         "commit": commit,
         "load_s": round(load_s, 3),
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1024**3, 2),
+        "vram": vram,
+        "vram_overhead": {
+            "fused_pair_peak_allocated_minus_legacy_n2_peak_allocated_gb": round(
+                vram["hk_fused_pair"]["peak_allocated_gb"]
+                - vram["legacy_n2_batch"]["peak_allocated_gb"],
+                3,
+            ),
+            "fused_pair_peak_allocated_minus_legacy_single_peak_allocated_gb": round(
+                vram["hk_fused_pair"]["peak_allocated_gb"]
+                - vram["legacy_single_seed1234"]["peak_allocated_gb"],
+                3,
+            ),
+            "engine_start_peak_allocated_gb": vram["engine_start"][
+                "peak_allocated_gb"
+            ],
+            "fused_pair_idle_after_allocated_gb": vram["hk_fused_pair_idle_after"][
+                "allocated_gb"
+            ],
+        },
         "hypekernels_config": dataclasses.asdict(hconf),
         "timings_and_stats": results,
         "comparisons": {
