@@ -52,19 +52,19 @@ def serve(
     lora_config: Optional[str] = typer.Option(None, "--lora-config", help="Path to the LoRA config JSON file (relative or absolute)"),
     mode: Optional[str] = typer.Option(None,"--mode", help="Compilation mode: 'eager' applies diffusers' base optimizations only (default behavior); 'piecewise' additionally compiles the pipeline per-shape via warmup compilation."),
     cpu_offload: Optional[bool] = typer.Option(None, "--cpu-offload/--no-cpu-offload", help="Enable CPU offloading for SD3/SD3.5 pipelines (StableDiffusion3Pipeline) to reduce VRAM usage. Other pipelines ignore this option."),
-    inductor_cache_dir: Optional[str] = typer.Option(None, "--inductor-cache-dir", help="Base directory for the torch inductor / HyperKernels compilation cache. A versioned subdirectory per toolchain+model is created inside."),
+    inductor_cache_dir: Optional[str] = typer.Option(None, "--inductor-cache-dir", help="Base directory for the torch inductor / AI compiler cache. A versioned subdirectory per toolchain+model is created inside."),
     image_dir: Optional[str] = typer.Option(None, "--image-dir", help="Directory where generated images are stored. Defaults to AQUILES_IMAGE_DIR or the system temp directory."),
     public_url: Optional[str] = typer.Option(None, "--public-url", help="Public base URL used to build image links (for example https://images.example.com). Defaults to the request Host header."),
-    hypekernels: Optional[bool] = typer.Option(None, "--hypekernels/--no-hypekernels", help="Enable HypeKernels continuous batching for supported pipelines (initial scope: SD3/SD3.5 text-to-image). Falls back to the legacy path when unsupported."),
-    hypekernels_max_num_seqs: Optional[int] = typer.Option(None, "--hypekernels-max-num-seqs", help="Maximum concurrent requests admitted by HypeKernels"),
-    hypekernels_max_num_images: Optional[int] = typer.Option(None, "--hypekernels-max-num-images", help="Maximum images in flight in HypeKernels"),
-    hypekernels_max_num_pixels: Optional[int] = typer.Option(None, "--hypekernels-max-num-pixels", help="Maximum requested pixels in flight in HypeKernels"),
-    hypekernels_delay_ms: Optional[float] = typer.Option(None, "--hypekernels-delay-ms", help="Initial admission wait (ms) for HypeKernels"),
-    hypekernels_fusion_window_ms: Optional[float] = typer.Option(None, "--hypekernels-fusion-window-ms", help="Denoiser forward fusion window (ms) for HypeKernels"),
-    hypekernels_text_fusion_window_ms: Optional[float] = typer.Option(None, "--hypekernels-text-fusion-window-ms", help="Text encoder forward fusion window (ms) for HypeKernels"),
-    hypekernels_coalesce_text_encoder: Optional[bool] = typer.Option(None, "--hypekernels-coalesce-text-encoder/--no-hypekernels-coalesce-text-encoder", help="Coalesce concurrent text encoder forwards in HypeKernels"),
-    hypekernels_embedding_cache_size: Optional[int] = typer.Option(None, "--hypekernels-embedding-cache-size", help="Prompt embedding cache entries for HypeKernels (0 disables)"),
-    hypekernels_vae_decode_overlap: Optional[bool] = typer.Option(None, "--hypekernels-vae-decode-overlap/--no-hypekernels-vae-decode-overlap", help="Overlap CUDA VAE decode on a side stream in HypeKernels")
+    hyperkernels: Optional[bool] = typer.Option(None, "--hyperkernels/--no-hyperkernels", help="Enable HyperKernels continuous batching for supported pipelines (initial scope: SD3/SD3.5 text-to-image). Falls back to the legacy path when unsupported."),
+    hyperkernels_max_num_seqs: Optional[int] = typer.Option(None, "--hyperkernels-max-num-seqs", help="Maximum concurrent requests admitted by HyperKernels"),
+    hyperkernels_max_num_images: Optional[int] = typer.Option(None, "--hyperkernels-max-num-images", help="Maximum images in flight in HyperKernels"),
+    hyperkernels_max_num_pixels: Optional[int] = typer.Option(None, "--hyperkernels-max-num-pixels", help="Maximum requested pixels in flight in HyperKernels"),
+    hyperkernels_delay_ms: Optional[float] = typer.Option(None, "--hyperkernels-delay-ms", help="Initial admission wait (ms) for HyperKernels"),
+    hyperkernels_fusion_window_ms: Optional[float] = typer.Option(None, "--hyperkernels-fusion-window-ms", help="Denoiser forward fusion window (ms) for HyperKernels"),
+    hyperkernels_text_fusion_window_ms: Optional[float] = typer.Option(None, "--hyperkernels-text-fusion-window-ms", help="Text encoder forward fusion window (ms) for HyperKernels"),
+    hyperkernels_coalesce_text_encoder: Optional[bool] = typer.Option(None, "--hyperkernels-coalesce-text-encoder/--no-hyperkernels-coalesce-text-encoder", help="Coalesce concurrent text encoder forwards in HyperKernels"),
+    hyperkernels_embedding_cache_size: Optional[int] = typer.Option(None, "--hyperkernels-embedding-cache-size", help="Prompt embedding cache entries for HyperKernels (0 disables)"),
+    hyperkernels_vae_decode_overlap: Optional[bool] = typer.Option(None, "--hyperkernels-vae-decode-overlap/--no-hyperkernels-vae-decode-overlap", help="Overlap CUDA VAE decode on a side stream in HyperKernels")
 ):
     """Start the Aquiles-Image server."""
 
@@ -91,13 +91,13 @@ def serve(
         raise typer.Exit(code=1)
 
     for flag_name, flag_value, minimum in (
-        ("--hypekernels-max-num-seqs", hypekernels_max_num_seqs, 1),
-        ("--hypekernels-max-num-images", hypekernels_max_num_images, 1),
-        ("--hypekernels-max-num-pixels", hypekernels_max_num_pixels, 1),
-        ("--hypekernels-delay-ms", hypekernels_delay_ms, 0),
-        ("--hypekernels-fusion-window-ms", hypekernels_fusion_window_ms, 0),
-        ("--hypekernels-text-fusion-window-ms", hypekernels_text_fusion_window_ms, 0),
-        ("--hypekernels-embedding-cache-size", hypekernels_embedding_cache_size, 0),
+        ("--hyperkernels-max-num-seqs", hyperkernels_max_num_seqs, 1),
+        ("--hyperkernels-max-num-images", hyperkernels_max_num_images, 1),
+        ("--hyperkernels-max-num-pixels", hyperkernels_max_num_pixels, 1),
+        ("--hyperkernels-delay-ms", hyperkernels_delay_ms, 0),
+        ("--hyperkernels-fusion-window-ms", hyperkernels_fusion_window_ms, 0),
+        ("--hyperkernels-text-fusion-window-ms", hyperkernels_text_fusion_window_ms, 0),
+        ("--hyperkernels-embedding-cache-size", hyperkernels_embedding_cache_size, 0),
     ):
         if flag_value is not None and flag_value < minimum:
             err(f"{flag_name} must be >= {minimum}")
@@ -220,16 +220,16 @@ def serve(
         inductor_cache_dir is not None,
         image_dir is not None,
         public_url is not None,
-        hypekernels is not None,
-        hypekernels_max_num_seqs is not None,
-        hypekernels_max_num_images is not None,
-        hypekernels_max_num_pixels is not None,
-        hypekernels_delay_ms is not None,
-        hypekernels_fusion_window_ms is not None,
-        hypekernels_text_fusion_window_ms is not None,
-        hypekernels_coalesce_text_encoder is not None,
-        hypekernels_embedding_cache_size is not None,
-        hypekernels_vae_decode_overlap is not None
+        hyperkernels is not None,
+        hyperkernels_max_num_seqs is not None,
+        hyperkernels_max_num_images is not None,
+        hyperkernels_max_num_pixels is not None,
+        hyperkernels_delay_ms is not None,
+        hyperkernels_fusion_window_ms is not None,
+        hyperkernels_text_fusion_window_ms is not None,
+        hyperkernels_coalesce_text_encoder is not None,
+        hyperkernels_embedding_cache_size is not None,
+        hyperkernels_vae_decode_overlap is not None
     ])
 
     if config_needs_update:
@@ -265,16 +265,16 @@ def serve(
                 inductor_cache_dir=inductor_cache_dir if inductor_cache_dir is not None else conf.get("inductor_cache_dir"),
                 image_dir=image_dir if image_dir is not None else conf.get("image_dir"),
                 public_url=public_url if public_url is not None else conf.get("public_url"),
-                hypekernels=hypekernels if hypekernels is not None else conf.get("hypekernels", False),
-                hypekernels_max_num_seqs=hypekernels_max_num_seqs if hypekernels_max_num_seqs is not None else conf.get("hypekernels_max_num_seqs", 4),
-                hypekernels_max_num_images=hypekernels_max_num_images if hypekernels_max_num_images is not None else conf.get("hypekernels_max_num_images", 16),
-                hypekernels_max_num_pixels=hypekernels_max_num_pixels if hypekernels_max_num_pixels is not None else conf.get("hypekernels_max_num_pixels", 8 * 1024 * 1024),
-                hypekernels_delay_ms=hypekernels_delay_ms if hypekernels_delay_ms is not None else conf.get("hypekernels_delay_ms", 10.0),
-                hypekernels_fusion_window_ms=hypekernels_fusion_window_ms if hypekernels_fusion_window_ms is not None else conf.get("hypekernels_fusion_window_ms", 5.0),
-                hypekernels_text_fusion_window_ms=hypekernels_text_fusion_window_ms if hypekernels_text_fusion_window_ms is not None else conf.get("hypekernels_text_fusion_window_ms", 2.0),
-                hypekernels_coalesce_text_encoder=hypekernels_coalesce_text_encoder if hypekernels_coalesce_text_encoder is not None else conf.get("hypekernels_coalesce_text_encoder", True),
-                hypekernels_embedding_cache_size=hypekernels_embedding_cache_size if hypekernels_embedding_cache_size is not None else conf.get("hypekernels_embedding_cache_size", 16),
-                hypekernels_vae_decode_overlap=hypekernels_vae_decode_overlap if hypekernels_vae_decode_overlap is not None else conf.get("hypekernels_vae_decode_overlap", True)
+                hyperkernels=hyperkernels if hyperkernels is not None else conf.get("hyperkernels", False),
+                hyperkernels_max_num_seqs=hyperkernels_max_num_seqs if hyperkernels_max_num_seqs is not None else conf.get("hyperkernels_max_num_seqs", 4),
+                hyperkernels_max_num_images=hyperkernels_max_num_images if hyperkernels_max_num_images is not None else conf.get("hyperkernels_max_num_images", 16),
+                hyperkernels_max_num_pixels=hyperkernels_max_num_pixels if hyperkernels_max_num_pixels is not None else conf.get("hyperkernels_max_num_pixels", 8 * 1024 * 1024),
+                hyperkernels_delay_ms=hyperkernels_delay_ms if hyperkernels_delay_ms is not None else conf.get("hyperkernels_delay_ms", 10.0),
+                hyperkernels_fusion_window_ms=hyperkernels_fusion_window_ms if hyperkernels_fusion_window_ms is not None else conf.get("hyperkernels_fusion_window_ms", 5.0),
+                hyperkernels_text_fusion_window_ms=hyperkernels_text_fusion_window_ms if hyperkernels_text_fusion_window_ms is not None else conf.get("hyperkernels_text_fusion_window_ms", 2.0),
+                hyperkernels_coalesce_text_encoder=hyperkernels_coalesce_text_encoder if hyperkernels_coalesce_text_encoder is not None else conf.get("hyperkernels_coalesce_text_encoder", True),
+                hyperkernels_embedding_cache_size=hyperkernels_embedding_cache_size if hyperkernels_embedding_cache_size is not None else conf.get("hyperkernels_embedding_cache_size", 16),
+                hyperkernels_vae_decode_overlap=hyperkernels_vae_decode_overlap if hyperkernels_vae_decode_overlap is not None else conf.get("hyperkernels_vae_decode_overlap", True)
             )
 
             configs_image_serve(updated_conf, force=True)

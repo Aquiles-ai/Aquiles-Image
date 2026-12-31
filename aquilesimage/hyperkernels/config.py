@@ -50,8 +50,8 @@ def _parse_float(name: str, value: Any, minimum: float) -> float:
 
 
 @dataclasses.dataclass(frozen=True)
-class HypeKernelsConfig:
-    """Runtime configuration for the HypeKernels continuous batching engine."""
+class HyperKernelsConfig:
+    """Runtime configuration for the HyperKernels continuous batching engine."""
 
     enabled: bool = True
     max_num_seqs: int = 4
@@ -98,8 +98,8 @@ class HypeKernelsConfig:
 
     @classmethod
     def from_mapping(
-        cls, mapping: Dict[str, Any], *, prefix: str = "hypekernels_"
-    ) -> "HypeKernelsConfig":
+        cls, mapping: Dict[str, Any], *, prefix: str = "hyperkernels_"
+    ) -> "HyperKernelsConfig":
         kwargs: Dict[str, Any] = {}
         for field in dataclasses.fields(cls):
             if field.name == "enabled":
@@ -112,7 +112,7 @@ class HypeKernelsConfig:
 
     def describe(self) -> str:
         return (
-            "HypeKernels enabled: "
+            "HyperKernels enabled: "
             f"max_num_seqs={self.max_num_seqs}, "
             f"max_num_images={self.max_num_images}, "
             f"max_num_pixels={self.max_num_pixels}, "

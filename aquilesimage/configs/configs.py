@@ -30,15 +30,15 @@ os.makedirs(AQUILES_INDUCTOR_CACHE, exist_ok=True)
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = AQUILES_INDUCTOR_CACHE
 os.environ["TORCHINDUCTOR_FX_GRAPH_CACHE"] = "1"
 
-# HyperKernels cache-key version. Bump when the compile fingerprint changes
+# AICompiler cache-key version. Bump when the compile fingerprint changes
 # (inductor opts, dynamic flag, fuse_qkv/channels_last, attention backend
 # priority) so old dirs are never silently reused.
-HYPERKERNELS_CACHE_KEY_VERSION = "hk-v1"
+AI_COMPILER_CACHE_KEY_VERSION = "hk-v1"
 
 # Fingerprint of the compile options applied in piecewise mode
 # (see pipelines/image/flux/flux_pipeline.py::optimization).
 # Keep in sync with that function; any change here invalidates old caches.
-HYPERKERNELS_COMPILE_FINGERPRINT: Dict[str, Any] = {
+AI_COMPILER_FINGERPRINT: Dict[str, Any] = {
     "dynamic": False,
     "recompile_limit": 32,
     "conv_1x1_as_mm": True,
@@ -93,12 +93,12 @@ def _safe_triton_version() -> Optional[str]:
         return None
 
 
-def build_hyperkernels_cache_components(
+def build_ai_compiler_cache_components(
     model_name: Optional[str] = None,
     mode: str = "piecewise",
 ) -> Dict[str, Any]:
     return {
-        "key_version": HYPERKERNELS_CACHE_KEY_VERSION,
+        "key_version": AI_COMPILER_CACHE_KEY_VERSION,
         "model": model_name or "unknown-model",
         "mode": mode,
         "python": platform.python_version(),
@@ -108,18 +108,18 @@ def build_hyperkernels_cache_components(
         "triton": _safe_triton_version() or _safe_pkg_version("triton"),
         "diffusers": _safe_pkg_version("diffusers"),
         "transformers": _safe_pkg_version("transformers"),
-        "compile": dict(HYPERKERNELS_COMPILE_FINGERPRINT),
+        "compile": dict(AI_COMPILER_FINGERPRINT),
     }
 
 
-def build_hyperkernels_cache_key(
+def build_ai_compiler_cache_key(
     model_name: Optional[str] = None,
     mode: str = "piecewise",
 ) -> str:
-    components = build_hyperkernels_cache_components(model_name, mode)
+    components = build_ai_compiler_cache_components(model_name, mode)
     canonical = json.dumps(components, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
-    return f"{HYPERKERNELS_CACHE_KEY_VERSION}-{digest}"
+    return f"{AI_COMPILER_CACHE_KEY_VERSION}-{digest}"
 
 
 def get_versioned_inductor_cache_dir(
@@ -128,14 +128,14 @@ def get_versioned_inductor_cache_dir(
     base_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     base = base_dir or AQUILES_INDUCTOR_CACHE
-    key = build_hyperkernels_cache_key(model_name, mode)
+    key = build_ai_compiler_cache_key(model_name, mode)
     path = os.path.join(base, key)
     return {
         "base_dir": base,
         "key": key,
         "path": path,
         "triton_dir": os.path.join(path, "triton"),
-        "components": build_hyperkernels_cache_components(model_name, mode),
+        "components": build_ai_compiler_cache_components(model_name, mode),
     }
 
 
@@ -195,7 +195,7 @@ def ensure_inductor_cache(
 
     comps = resolved["components"]
     logger.info(
-        "HyperKernels cache %s: key=%s dir=%s (torch=%s cuda=%s arch=%s diffusers=%s model=%s)",
+        "AI compiler cache %s: key=%s dir=%s (torch=%s cuda=%s arch=%s diffusers=%s model=%s)",
         "HIT" if warm else "MISS",
         key,
         path,

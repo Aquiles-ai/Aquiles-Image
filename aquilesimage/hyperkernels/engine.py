@@ -9,10 +9,10 @@ from typing import Any, Dict, Optional
 
 from .adapter import DiffusersBatchAdapter, LaunchCapabilities
 from .backend import DiffusersBatchBackend
-from .config import HypeKernelsConfig
-from .errors import HypeKernelsUnavailable
-from .request import HypeKernelsRequest
-from .scheduler import HypeKernelsScheduler
+from .config import HyperKernelsConfig
+from .errors import HyperKernelsUnavailable
+from .request import HyperKernelsRequest
+from .scheduler import HyperKernelsScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -28,14 +28,14 @@ _TRANSPORT_KWARGS = frozenset(
 )
 
 
-class HypeKernelsEngine:
+class HyperKernelsEngine:
     """High-level continuous batching engine facade for one loaded pipeline."""
 
     def __init__(
         self,
         pipeline: Any,
         adapter: DiffusersBatchAdapter,
-        config: HypeKernelsConfig,
+        config: HyperKernelsConfig,
         launch: Optional[LaunchCapabilities] = None,
         execution_gate: Optional[Any] = None,
     ):
@@ -44,9 +44,9 @@ class HypeKernelsEngine:
         self._config = config
         self._execution_gate = execution_gate or threading.RLock()
         self._lock = threading.Lock()
-        self._scheduler: Optional[HypeKernelsScheduler] = None
+        self._scheduler: Optional[HyperKernelsScheduler] = None
         self._unavailable_reason = (
-            "HypeKernels is disabled"
+            "HyperKernels is disabled"
             if not config.enabled
             else adapter.validate(pipeline, launch)
         )
@@ -55,7 +55,7 @@ class HypeKernelsEngine:
             self._backend = DiffusersBatchBackend(pipeline, config, adapter)
 
     @property
-    def config(self) -> HypeKernelsConfig:
+    def config(self) -> HyperKernelsConfig:
         return self._config
 
     @property
@@ -81,12 +81,12 @@ class HypeKernelsEngine:
 
     def start(self) -> None:
         if self._unavailable_reason is not None:
-            raise HypeKernelsUnavailable(self._unavailable_reason)
+            raise HyperKernelsUnavailable(self._unavailable_reason)
         with self._lock:
             if self._scheduler is not None and self._scheduler.started:
                 return
             assert self._backend is not None
-            scheduler = HypeKernelsScheduler(
+            scheduler = HyperKernelsScheduler(
                 self._config,
                 self._backend,
                 execution_gate=self._execution_gate,
@@ -132,7 +132,7 @@ class HypeKernelsEngine:
         if self._unavailable_reason is not None:
             return self._unavailable_reason
         if not self.started:
-            return "HypeKernels engine is not started"
+            return "HyperKernels engine is not started"
         if image is not None:
             return "image-to-image requests are not supported by this adapter yet"
         if isinstance(prompt, (list, tuple)):
@@ -150,7 +150,7 @@ class HypeKernelsEngine:
             return "num_images_per_prompt must be >= 1"
         if n > self._config.max_num_images:
             return (
-                f"n={n} exceeds hypekernels_max_num_images="
+                f"n={n} exceeds hyperkernels_max_num_images="
                 f"{self._config.max_num_images}"
             )
         if steps < 1:
@@ -163,7 +163,7 @@ class HypeKernelsEngine:
             except (TypeError, ValueError):
                 return "seed must be an integer or None"
         cleaned = self._clean_kwargs(generate_kwargs or {})
-        probe = HypeKernelsRequest(
+        probe = HyperKernelsRequest(
             request_id="probe",
             prompt=prompt,
             n=n,
@@ -191,9 +191,9 @@ class HypeKernelsEngine:
     ) -> Any:
         scheduler = self._scheduler
         if scheduler is None or not scheduler.started:
-            raise HypeKernelsUnavailable("HypeKernels engine is not started")
+            raise HyperKernelsUnavailable("HyperKernels engine is not started")
         loop = asyncio.get_running_loop()
-        request = HypeKernelsRequest(
+        request = HyperKernelsRequest(
             request_id=request_id or f"hk-{uuid.uuid4().hex[:12]}",
             prompt=prompt,
             n=int(num_images_per_prompt),
@@ -227,7 +227,7 @@ class HypeKernelsEngine:
         data = self.stats()
         if not data.get("started"):
             reason = data.get("reason") or "not started"
-            return f"\nHypeKernels Status:\n  Adapter: {data.get('adapter')}\n  State: {reason}"
+            return f"\nHyperKernels Status:\n  Adapter: {data.get('adapter')}\n  State: {reason}"
         fusion = data.get("fusion", {})
         denoise = fusion.get("denoise", {})
         text = " ".join(
@@ -236,7 +236,7 @@ class HypeKernelsEngine:
             if key.startswith("text.") and isinstance(value, dict)
         )
         return (
-            "\nHypeKernels Status:\n"
+            "\nHyperKernels Status:\n"
             f"  Adapter: {data.get('adapter')}\n"
             f"  Submitted: {data.get('submitted', 0)} Completed: {data.get('completed', 0)} "
             f"Errors: {data.get('errors', 0)} Cancelled: {data.get('cancelled', 0)}\n"

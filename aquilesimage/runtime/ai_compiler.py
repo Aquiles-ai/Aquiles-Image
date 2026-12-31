@@ -5,7 +5,7 @@ from typing import Any, List
 
 logger_p = setup_colored_logger("Aquiles-Image-Runtime", logging.DEBUG)
 
-class HyperKernels:
+class AICompiler:
     def __init__(self, pipeline: Any, b_to_compile: List[BatchCompile], cache_info: Any = None):
         self.pipeline = pipeline
         self.b_to_compile = b_to_compile
@@ -15,7 +15,7 @@ class HyperKernels:
         batch_sizes = sorted({item.b for item in b_to_compile})
         resolutions = sorted({(item.h, item.w) for item in b_to_compile})
 
-        logger_p.info(f"HyperKernels initialized")
+        logger_p.info(f"AICompiler initialized")
         logger_p.info(f"  Shapes to compile: {n_shapes}")
         logger_p.info(f"  Batches: {batch_sizes}")
         logger_p.info(f"  Resolutions: {resolutions}")

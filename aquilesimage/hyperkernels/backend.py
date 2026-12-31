@@ -11,11 +11,11 @@ from typing import Any, Dict, List, Optional
 import torch
 
 from .adapter import DiffusersBatchAdapter
-from .config import HypeKernelsConfig
-from .errors import HypeKernelsRequestCancelled
+from .config import HyperKernelsConfig
+from .errors import HyperKernelsRequestCancelled
 from .fusion import BatchCoordinator, ForwardCoalescer
-from .request import HypeKernelsRequest
-from .scheduler import HypeKernelsBackend
+from .request import HyperKernelsRequest
+from .scheduler import HyperKernelsBackend
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +208,7 @@ class _VAEDecodeWrapper:
                 pass
 
 
-class DiffusersBatchBackend(HypeKernelsBackend):
+class DiffusersBatchBackend(HyperKernelsBackend):
     """Runs unmodified diffusers pipeline calls on worker threads.
 
     Per-request pipeline copies share weights/components but own their scheduler
@@ -218,7 +218,7 @@ class DiffusersBatchBackend(HypeKernelsBackend):
     def __init__(
         self,
         pipeline: Any,
-        config: HypeKernelsConfig,
+        config: HyperKernelsConfig,
         adapter: DiffusersBatchAdapter,
     ):
         self._pipeline = pipeline
@@ -257,7 +257,7 @@ class DiffusersBatchBackend(HypeKernelsBackend):
         stats["embedding_cache"] = self._embedding_cache.stats()
         return stats
 
-    # -- HypeKernelsBackend ---------------------------------------------
+    # -- HyperKernelsBackend ---------------------------------------------
     def prepare(self) -> None:
         if self._prepared:
             return
@@ -314,7 +314,7 @@ class DiffusersBatchBackend(HypeKernelsBackend):
             self._copies.put(clone)
         self._prepared = True
         logger.debug(
-            "Prepared HypeKernels diffusers backend: adapter=%s copies=%d "
+            "Prepared HyperKernels diffusers backend: adapter=%s copies=%d "
             "text_encoders=%s embedding_cache=%d",
             self._adapter.name,
             self.pool_size,
@@ -395,14 +395,14 @@ class DiffusersBatchBackend(HypeKernelsBackend):
         except Exception:  # noqa: BLE001
             pass
 
-    def run(self, request: HypeKernelsRequest) -> List[Any]:
+    def run(self, request: HyperKernelsRequest) -> List[Any]:
         assert self._forward is not None
         if request.cancel_event.is_set():
-            raise HypeKernelsRequestCancelled()
+            raise HyperKernelsRequestCancelled()
         pipeline = self._copies.get()
         if request.cancel_event.is_set():
             self._copies.put(pipeline)
-            raise HypeKernelsRequestCancelled()
+            raise HyperKernelsRequestCancelled()
         forwards = [self._forward, *self._text_forwards]
         for forward in forwards:
             forward.tls.active = True

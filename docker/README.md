@@ -27,7 +27,7 @@ Both Dockerfiles share these build-time arguments:
 | `FROM_SOURCE` | `false` | If `true`, installs `diffusers` and `aquiles-image` directly from GitHub instead of PyPI. |
 | `EXTRA_DEPS` | `""` | Space-separated list of extra pip packages to install (e.g. `"wandb accelerate"`). |
 | `TORCH_VERSION` | `2.9` (Image), `2.13.0` (Video) | Pinned PyTorch version. |
-| `AQUILES_VERSION` | `0.9.5` | `aquiles-image` version installed from PyPI when `FROM_SOURCE=false`. |
+| `AQUILES_VERSION` | `0.9.6` | `aquiles-image` version installed from PyPI when `FROM_SOURCE=false`. |
 
 `Dockerfile.video` adds these arguments:
 

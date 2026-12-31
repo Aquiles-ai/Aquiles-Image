@@ -57,10 +57,10 @@ class BatchPipeline:
         is_dist: bool = False,
         device_ids: Optional[List[str]] = None,
         max_batch_sizes: Optional[List[int]] = None,
-        hypekernels_engine: Any = None,
+        hyperkernels_engine: Any = None,
     ):
         self.pipeline = request_scoped_pipeline
-        self.hypekernels = hypekernels_engine
+        self.hyperkernels = hyperkernels_engine
         self.work_queues = work_queues
         self.result_queues = result_queues
         
@@ -112,14 +112,14 @@ class BatchPipeline:
         logger.info(f"  worker_sleep={worker_sleep}s")
 
     async def start(self):
-        if self.hypekernels is not None:
+        if self.hyperkernels is not None:
             try:
-                await asyncio.get_running_loop().run_in_executor(None, self.hypekernels.start)
-                logger.info("HypeKernels engine started")
-                logger.info(self.hypekernels.stats_text())
+                await asyncio.get_running_loop().run_in_executor(None, self.hyperkernels.start)
+                logger.info("HyperKernels engine started")
+                logger.info(self.hyperkernels.stats_text())
             except Exception as e:
-                logger.error(f"HypeKernels engine failed to start ({e}); falling back to legacy batch path")
-                self.hypekernels = None
+                logger.error(f"HyperKernels engine failed to start ({e}); falling back to legacy batch path")
+                self.hyperkernels = None
 
         if self.worker_task is None:
             self.worker_task = asyncio.create_task(self._batch_worker_loop())
@@ -192,8 +192,8 @@ class BatchPipeline:
     ) -> Any:
         req_id = request_id or str(uuid.uuid4())[:8]
 
-        if self.hypekernels is not None and not self.is_dist:
-            reason = self.hypekernels.accepts_result(
+        if self.hyperkernels is not None and not self.is_dist:
+            reason = self.hyperkernels.accepts_result(
                 prompt=prompt,
                 image=image,
                 height=height,
@@ -204,7 +204,7 @@ class BatchPipeline:
                 generate_kwargs=kwargs,
             )
             if reason is None:
-                return await self._submit_hypekernels(
+                return await self._submit_hyperkernels(
                     req_id=req_id,
                     prompt=prompt,
                     height=height,
@@ -256,7 +256,7 @@ class BatchPipeline:
             logger.error(f"Request {req_id} timed out after {timeout}s")
             raise
 
-    async def _submit_hypekernels(
+    async def _submit_hyperkernels(
         self,
         *,
         req_id: str,
@@ -269,9 +269,9 @@ class BatchPipeline:
         timeout: float,
         kwargs: Dict[str, Any],
     ):
-        engine = self.hypekernels
+        engine = self.hyperkernels
         logger.info(
-            f"Request {req_id} routed to HypeKernels "
+            f"Request {req_id} routed to HyperKernels "
             f"(n={num_images_per_prompt}, {height}x{width}, steps={num_inference_steps})"
         )
         async with self.lock:
@@ -305,14 +305,14 @@ class BatchPipeline:
             async with self.stats_lock:
                 self.total_failed += 1
             raise RuntimeError(
-                f"CRITICAL: HypeKernels batch size mismatch! "
+                f"CRITICAL: HyperKernels batch size mismatch! "
                 f"Expected {expected} images, got {len(images)}"
             )
         async with self.stats_lock:
             self.total_batches += 1
             self.total_images += len(images)
             self.total_complete += 1
-        logger.info(f"Request {req_id} completed by HypeKernels")
+        logger.info(f"Request {req_id} completed by HyperKernels")
         return images[0] if expected == 1 else images
 
     async def _batch_worker_loop(self):
@@ -605,7 +605,7 @@ class BatchPipeline:
                         )
 
                 def batch_infer():
-                    gate = self.hypekernels.execution_gate if self.hypekernels is not None else None
+                    gate = self.hyperkernels.execution_gate if self.hyperkernels is not None else None
                     if gate is None:
                         return run_inference()
                     with gate:
@@ -677,12 +677,12 @@ class BatchPipeline:
                 pass
             logger.info("Batch worker stopped")
 
-        if self.hypekernels is not None:
+        if self.hyperkernels is not None:
             try:
-                await asyncio.get_running_loop().run_in_executor(None, self.hypekernels.stop)
-                logger.info("HypeKernels engine stopped")
+                await asyncio.get_running_loop().run_in_executor(None, self.hyperkernels.stop)
+                logger.info("HyperKernels engine stopped")
             except Exception as e:
-                logger.warning(f"HypeKernels stop error: {e}")
+                logger.warning(f"HyperKernels stop error: {e}")
 
     async def get_stats(self) -> dict:
         if self.is_dist:
@@ -725,8 +725,8 @@ class BatchPipeline:
                 "processing": processing,
                 "available": not processing
             }
-            if self.hypekernels is not None:
-                payload["hypekernels"] = self.hypekernels.stats()
+            if self.hyperkernels is not None:
+                payload["hyperkernels"] = self.hyperkernels.stats()
             return payload
     
     def get_stats_text(self) -> str:
@@ -743,6 +743,6 @@ class BatchPipeline:
                 f"  Failed: {self.total_failed}\n"
                 f"  Processing: {self.processing}"
             )
-            if self.hypekernels is not None:
-                text += self.hypekernels.stats_text()
+            if self.hyperkernels is not None:
+                text += self.hyperkernels.stats_text()
             return text

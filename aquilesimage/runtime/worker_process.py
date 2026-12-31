@@ -216,10 +216,10 @@ def _load_pipeline_in_worker(model_name: str, gpu_id: int, config: Dict[str, Any
     model_pipeline.start()
 
     if mode == "piecewise":
-        from aquilesimage.runtime.hyper_kernels import HyperKernels
+        from aquilesimage.runtime.ai_compiler import AICompiler
         ttc = total_to_compile(max_batch_size)
         b_to_compile = get_b_to_compile(max_batch_size)
-        hpk = HyperKernels(model_pipeline, b_to_compile, cache_info=cache_info)
+        hpk = AICompiler(model_pipeline, b_to_compile, cache_info=cache_info)
         logger.info(f"Total number of builds to be performed: {ttc}")
         hpk.compiles()
     

@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 
 
 @dataclasses.dataclass
-class HypeKernelsRequest:
+class HyperKernelsRequest:
     """A single in-flight image generation request."""
 
     request_id: str

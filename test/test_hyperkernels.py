@@ -8,22 +8,22 @@ from typing import Any, Dict, List, Optional
 import pytest
 import torch
 
-from aquilesimage.hypekernels import (
+from aquilesimage.hyperkernels import (
     BatchCoordinator,
     DiffusersBatchBackend,
     ForwardCoalescer,
     FusionError,
-    HypeKernelsConfig,
-    HypeKernelsEngine,
-    HypeKernelsRequest,
-    HypeKernelsScheduler,
-    HypeKernelsUnavailable,
+    HyperKernelsConfig,
+    HyperKernelsEngine,
+    HyperKernelsRequest,
+    HyperKernelsScheduler,
+    HyperKernelsUnavailable,
     LaunchCapabilities,
     StableDiffusion3Adapter,
     fuse_tree,
     split_tree,
 )
-from aquilesimage.hypekernels.scheduler import HypeKernelsBackend
+from aquilesimage.hyperkernels.scheduler import HyperKernelsBackend
 from aquilesimage.runtime.batch_inf import BatchPipeline
 
 
@@ -37,17 +37,17 @@ class _Output:
 # Config and tree fusion
 # ---------------------------------------------------------------------------
 def test_config_parses_prefix_mapping_and_rejects_invalid_values():
-    cfg = HypeKernelsConfig.from_mapping(
+    cfg = HyperKernelsConfig.from_mapping(
         {
-            "hypekernels": "true",
-            "hypekernels_max_num_seqs": "3",
-            "hypekernels_max_num_images": 6,
-            "hypekernels_max_num_pixels": "2000000",
-            "hypekernels_delay_ms": "5",
-            "hypekernels_fusion_window_ms": 1.5,
-            "hypekernels_coalesce_text_encoder": "off",
-            "hypekernels_embedding_cache_size": "0",
-            "hypekernels_vae_decode_overlap": "false",
+            "hyperkernels": "true",
+            "hyperkernels_max_num_seqs": "3",
+            "hyperkernels_max_num_images": 6,
+            "hyperkernels_max_num_pixels": "2000000",
+            "hyperkernels_delay_ms": "5",
+            "hyperkernels_fusion_window_ms": 1.5,
+            "hyperkernels_coalesce_text_encoder": "off",
+            "hyperkernels_embedding_cache_size": "0",
+            "hyperkernels_vae_decode_overlap": "false",
         }
     )
     assert cfg.enabled is True
@@ -62,13 +62,13 @@ def test_config_parses_prefix_mapping_and_rejects_invalid_values():
     assert cfg.max_fused_rows == 12
 
     with pytest.raises(ValueError):
-        HypeKernelsConfig(max_num_seqs=0)
+        HyperKernelsConfig(max_num_seqs=0)
     with pytest.raises(ValueError):
-        HypeKernelsConfig(delay_ms=-1)
+        HyperKernelsConfig(delay_ms=-1)
     with pytest.raises(ValueError):
-        HypeKernelsConfig(enabled="maybe")
+        HyperKernelsConfig(enabled="maybe")
     with pytest.raises(ValueError):
-        HypeKernelsConfig.from_mapping({"hypekernels": "maybe"})
+        HyperKernelsConfig.from_mapping({"hyperkernels": "maybe"})
 
 
 def test_fuse_and_split_nested_trees():
@@ -453,13 +453,13 @@ class StableDiffusion3Pipeline:
 
 def _fake_engine(
     *,
-    config: Optional[HypeKernelsConfig] = None,
+    config: Optional[HyperKernelsConfig] = None,
     transformer=None,
     pipeline=None,
 ):
     pipeline = pipeline or StableDiffusion3Pipeline(transformer)
     adapter = StableDiffusion3Adapter()
-    cfg = config or HypeKernelsConfig(
+    cfg = config or HyperKernelsConfig(
         max_num_seqs=2,
         max_num_images=4,
         max_num_pixels=8 * 1024 * 1024,
@@ -467,7 +467,7 @@ def _fake_engine(
         delay_ms=1.0,
         embedding_cache_size=8,
     )
-    engine = HypeKernelsEngine(
+    engine = HyperKernelsEngine(
         pipeline,
         adapter,
         cfg,
@@ -490,14 +490,14 @@ def _make_request(loop, request_id="r1", **overrides):
         loop=loop,
     )
     data.update(overrides)
-    return HypeKernelsRequest(**data)
+    return HyperKernelsRequest(**data)
 
 
 # ---------------------------------------------------------------------------
 # Adapter validation
 # ---------------------------------------------------------------------------
 def test_backend_serializes_shared_tokenizer_calls():
-    from aquilesimage.hypekernels.backend import _LockedTokenizer
+    from aquilesimage.hyperkernels.backend import _LockedTokenizer
 
     class SharedTokenizer:
         model_max_length = 77
@@ -525,7 +525,7 @@ def test_backend_serializes_shared_tokenizer_calls():
     pipeline.tokenizer_2 = tokenizer
     backend = DiffusersBatchBackend(
         pipeline,
-        HypeKernelsConfig(
+        HyperKernelsConfig(
             max_num_seqs=2,
             max_num_images=4,
             max_num_pixels=8 * 1024 * 1024,
@@ -714,7 +714,7 @@ def test_engine_coalesces_concurrent_denoiser_calls_and_serves_all():
 
 def test_engine_respects_image_and_seq_budgets():
     transformer = FakeTransformer(delay=0.015)
-    config = HypeKernelsConfig(
+    config = HyperKernelsConfig(
         max_num_seqs=3,
         max_num_images=2,
         max_num_pixels=8 * 1024 * 1024,
@@ -753,7 +753,7 @@ def test_engine_respects_image_and_seq_budgets():
 def test_engine_cancellation_reaches_worker_and_updates_stats():
     transformer = FakeTransformer(delay=0.01)
     pipeline, engine = _fake_engine(
-        config=HypeKernelsConfig(
+        config=HyperKernelsConfig(
             max_num_seqs=2,
             max_num_images=4,
             max_num_pixels=8 * 1024 * 1024,
@@ -795,7 +795,7 @@ def test_engine_cancellation_reaches_worker_and_updates_stats():
         engine.stop()
 
 
-class _FailingOOMBackend(HypeKernelsBackend):
+class _FailingOOMBackend(HyperKernelsBackend):
     max_rows = 8
 
     def __init__(self):
@@ -816,13 +816,13 @@ def test_scheduler_oom_backoff_and_shutdown():
     async def run():
         loop = asyncio.get_running_loop()
         backend = _FailingOOMBackend()
-        config = HypeKernelsConfig(
+        config = HyperKernelsConfig(
             max_num_seqs=4,
             max_num_images=4,
             max_num_pixels=8 * 1024 * 1024,
             delay_ms=0.0,
         )
-        scheduler = HypeKernelsScheduler(config, backend)
+        scheduler = HyperKernelsScheduler(config, backend)
         scheduler.start()
         request = _make_request(loop, request_id="oom")
         with pytest.raises(RuntimeError, match="out of memory"):
@@ -839,7 +839,7 @@ def test_scheduler_oom_backoff_and_shutdown():
 
 
 def test_scheduler_cancels_queued_request_and_completes_active():
-    class BlockingBackend(HypeKernelsBackend):
+    class BlockingBackend(HyperKernelsBackend):
         max_rows = 8
 
         def __init__(self):
@@ -863,13 +863,13 @@ def test_scheduler_cancels_queued_request_and_completes_active():
     async def run():
         loop = asyncio.get_running_loop()
         backend = BlockingBackend()
-        config = HypeKernelsConfig(
+        config = HyperKernelsConfig(
             max_num_seqs=1,
             max_num_images=2,
             max_num_pixels=8 * 1024 * 1024,
             delay_ms=0.0,
         )
-        scheduler = HypeKernelsScheduler(config, backend)
+        scheduler = HyperKernelsScheduler(config, backend)
         scheduler.start()
         first = _make_request(loop, request_id="first")
         second = _make_request(loop, request_id="second")
@@ -900,14 +900,14 @@ def test_engine_start_requires_supported_pipeline():
     class OtherPipeline:
         pass
 
-    engine = HypeKernelsEngine(
+    engine = HyperKernelsEngine(
         OtherPipeline(),
         StableDiffusion3Adapter(),
-        HypeKernelsConfig(),
+        HyperKernelsConfig(),
         launch=LaunchCapabilities(),
     )
     assert engine.available is False
-    with pytest.raises(HypeKernelsUnavailable):
+    with pytest.raises(HyperKernelsUnavailable):
         engine.start()
 
 
@@ -935,7 +935,7 @@ def test_batch_pipeline_routes_to_engine_and_falls_back_when_ineligible():
             return {"completed": self.submitted}
 
         def stats_text(self):
-            return "\nHypeKernels fake"
+            return "\nHyperKernels fake"
 
         async def submit(self, **kwargs):
             self.calls.append(kwargs)
@@ -958,7 +958,7 @@ def test_batch_pipeline_routes_to_engine_and_falls_back_when_ineligible():
             max_batch_size=2,
             batch_timeout=0.01,
             worker_sleep=0.001,
-            hypekernels_engine=engine,
+            hyperkernels_engine=engine,
         )
         await bp.start()
         try:
@@ -999,7 +999,7 @@ def test_batch_pipeline_routes_to_engine_and_falls_back_when_ineligible():
             )
             assert fallback.startswith("legacy:edit:")
             stats = await bp.get_stats()
-            assert stats["hypekernels"]["completed"] == 3
+            assert stats["hyperkernels"]["completed"] == 3
         finally:
             await bp.stop()
         assert engine.stopped is True
@@ -1010,5 +1010,5 @@ def test_batch_pipeline_routes_to_engine_and_falls_back_when_ineligible():
 def test_engine_missing_adapter_still_legacy_compatible():
     # BatchPipeline without an engine keeps the original attributes untouched.
     bp = BatchPipeline(request_scoped_pipeline=lambda **kwargs: None)
-    assert bp.hypekernels is None
+    assert bp.hyperkernels is None
     assert "Total Requests" in bp.get_stats_text()

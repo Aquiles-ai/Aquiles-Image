@@ -3,12 +3,12 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import random
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
-from .errors import HypeKernelsRequestCancelled
-from .request import HypeKernelsRequest
+from .errors import HyperKernelsRequestCancelled
+from .request import HyperKernelsRequest
 
 _MAX_SEED = 10_000_000
 
@@ -168,15 +168,15 @@ class DiffusersBatchAdapter:
             return "pipeline is not loaded"
         if launch is not None:
             if launch.cpu_offload:
-                return "cpu_offload cannot be combined with HypeKernels batching"
+                return "cpu_offload cannot be combined with HyperKernels batching"
             if launch.load_lora:
-                return "launch-time LoRA adapters are not supported by HypeKernels batching"
+                return "launch-time LoRA adapters are not supported by HyperKernels batching"
             if launch.dist_inf:
                 return "distributed inference uses its own worker path"
         if type(pipeline).__name__ not in self.supported_classes:
             return (
                 f"pipeline {type(pipeline).__name__} is not supported by "
-                f"HypeKernels adapter {self.name!r}"
+                f"HyperKernels adapter {self.name!r}"
             )
         denoiser = self.denoiser_module(pipeline)
         if denoiser is None:
@@ -210,20 +210,20 @@ class DiffusersBatchAdapter:
         return None
 
     def request_ineligibility_reason(
-        self, pipeline: Any, request: HypeKernelsRequest
+        self, pipeline: Any, request: HyperKernelsRequest
     ) -> Optional[str]:
         return None
 
     def build_call_kwargs(
-        self, pipeline: Any, request: HypeKernelsRequest
+        self, pipeline: Any, request: HyperKernelsRequest
     ) -> Dict[str, Any]:
         raise NotImplementedError
 
-    def make_step_callback(self, pipeline: Any, request: HypeKernelsRequest):
+    def make_step_callback(self, pipeline: Any, request: HyperKernelsRequest):
         def on_step_end(*callback_args):
             callback_kwargs = callback_args[-1] if callback_args else {}
             if request.cancel_event.is_set():
-                raise HypeKernelsRequestCancelled()
+                raise HyperKernelsRequestCancelled()
             try:
                 step = int(callback_args[-3])
             except (IndexError, TypeError, ValueError):
@@ -234,7 +234,7 @@ class DiffusersBatchAdapter:
         return on_step_end
 
     def make_generators(
-        self, pipeline: Any, request: HypeKernelsRequest
+        self, pipeline: Any, request: HyperKernelsRequest
     ) -> List[torch.Generator]:
         device = _pipeline_device(pipeline)
         generators: List[torch.Generator] = []
@@ -249,101 +249,20 @@ class DiffusersBatchAdapter:
         return generators
 
 
-class StableDiffusion3Adapter(DiffusersBatchAdapter):
-    """Adapter for diffusers' standard StableDiffusion3Pipeline loop."""
-
-    name = "stable-diffusion-3"
-    supported_classes = frozenset({"StableDiffusion3Pipeline"})
-    denoiser_attrs = ("transformer",)
-
-    _UNSUPPORTED_REQUEST_KEYS = frozenset(
-        {
-            "image",
-            "images",
-            "loras",
-            "controlnet",
-            "use_lightning",
-            "model",
-            "callback",
-            "callback_on_step_end",
-            "callback_on_step_end_tensor_inputs",
-            "ip_adapter_image",
-            "ip_adapter_image_embeds",
-            "prompt_embeds",
-            "negative_prompt_embeds",
-            "pooled_prompt_embeds",
-            "negative_pooled_prompt_embeds",
-            "latents",
-            "generator",
-            "return_dict",
-            "device",
-            "timeout",
-            "use_glm",
-            "image_embeds",
-            "model_path",
-        }
-    )
-
-    def request_ineligibility_reason(
-        self, pipeline: Any, request: HypeKernelsRequest
-    ) -> Optional[str]:
-        if not isinstance(request.prompt, str):
-            return "only single-string prompts are supported"
-        if request.n < 1:
-            return "n must be greater than 0"
-        if request.height <= 0 or request.width <= 0:
-            return "height and width must be positive"
-        if request.num_inference_steps <= 0:
-            return "num_inference_steps must be positive"
-        kwargs = request.generate_kwargs
-        for key in self._UNSUPPORTED_REQUEST_KEYS:
-            if key in kwargs and kwargs[key] is not None:
-                return f"request option {key!r} is not supported by HypeKernels batching"
-        output_type = kwargs.get("output_type")
-        if output_type not in (None, "pil"):
-            return f"output_type={output_type!r} is not supported; only 'pil' is eligible"
-        joint_kwargs = kwargs.get("joint_attention_kwargs")
-        if joint_kwargs is not None:
-            if not isinstance(joint_kwargs, dict):
-                return "joint_attention_kwargs must be a dict"
-            for key in ("ip_adapter_image_embeds", "ip_adapter_image"):
-                if joint_kwargs.get(key) is not None:
-                    return "IP-Adapter joint_attention_kwargs are not supported"
-        try:
-            parameters = set(inspect.signature(type(pipeline).__call__).parameters)
-        except (TypeError, ValueError):
-            parameters = set()
-        for key in kwargs:
-            if parameters and key not in parameters:
-                return f"request option {key!r} is not accepted by the pipeline"
-        return None
-
-    def build_call_kwargs(
-        self, pipeline: Any, request: HypeKernelsRequest
-    ) -> Dict[str, Any]:
-        kwargs = dict(request.generate_kwargs)
-        kwargs["prompt"] = request.prompt
-        kwargs["height"] = int(request.height)
-        kwargs["width"] = int(request.width)
-        kwargs["num_inference_steps"] = int(request.num_inference_steps)
-        kwargs["num_images_per_prompt"] = int(request.n)
-        kwargs["generator"] = self.make_generators(pipeline, request)
-        kwargs["output_type"] = "pil"
-        kwargs["return_dict"] = True
-        kwargs["callback_on_step_end"] = self.make_step_callback(pipeline, request)
-        kwargs["callback_on_step_end_tensor_inputs"] = ["latents"]
-        return kwargs
-
-
-_ADAPTER_CLASSES: Iterable[type[DiffusersBatchAdapter]] = (StableDiffusion3Adapter,)
-
-
 def adapter_for_pipeline(
     pipeline: Any, launch: Optional[LaunchCapabilities] = None
 ) -> Optional[DiffusersBatchAdapter]:
-    """Pick the HypeKernels adapter for a loaded pipeline, if one exists."""
+    """Pick the HyperKernels adapter for a loaded pipeline, if one exists.
 
-    for adapter_cls in _ADAPTER_CLASSES:
+    Concrete adapters live under ``aquilesimage.pipelines.image.adapters``.
+    They are imported lazily on purpose: a top-level import here would make
+    the core engine depend on the pipeline layer while that layer imports the
+    engine base classes, creating a circular import.
+    """
+
+    from aquilesimage.pipelines.image.adapters import StableDiffusion3Adapter
+
+    for adapter_cls in (StableDiffusion3Adapter,):
         adapter = adapter_cls()
         if adapter.validate(pipeline, launch) is None:
             return adapter

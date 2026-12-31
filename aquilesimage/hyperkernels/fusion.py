@@ -366,7 +366,7 @@ class BatchCoordinator:
         self._closed = False
         self._oom_until = 0.0
         self._thread = threading.Thread(
-            target=self._run, name="hypekernels-coalescer", daemon=True
+            target=self._run, name="hyperkernels-coalescer", daemon=True
         )
         self.stats = {
             "solo_calls": 0,
@@ -386,7 +386,7 @@ class BatchCoordinator:
             self._pending.append(call)
             self._cv.notify()
         if not call.event.wait(timeout=600.0):
-            raise RuntimeError("HypeKernels forward coalescer timed out")
+            raise RuntimeError("HyperKernels forward coalescer timed out")
         if call.error is not None:
             raise call.error
         return call.result
@@ -474,7 +474,7 @@ class BatchCoordinator:
                 if shared_kwargs:
                     fused_kwargs.update(shared_kwargs)
             except FusionError:
-                logger.debug("HypeKernels fusion failed, falling back to solo calls")
+                logger.debug("HyperKernels fusion failed, falling back to solo calls")
                 self.stats["fusion_errors"] += 1
                 self._run_solos(group)
                 return
@@ -485,7 +485,7 @@ class BatchCoordinator:
             except BaseException as exc:  # noqa: BLE001 - OOM/fallback handling
                 if is_oom_error(exc):
                     logger.warning(
-                        "HypeKernels fused forward ran out of memory; "
+                        "HyperKernels fused forward ran out of memory; "
                         "retrying %d calls solo",
                         len(group),
                     )
@@ -501,7 +501,7 @@ class BatchCoordinator:
                     return
                 if isinstance(exc, Exception):
                     logger.debug(
-                        "HypeKernels fused forward failed (%s); "
+                        "HyperKernels fused forward failed (%s); "
                         "falling back to solo calls",
                         exc,
                     )
@@ -576,7 +576,7 @@ class ForwardCoalescer:
 
 def format_stats(stats: Dict[str, Any]) -> str:
     return (
-        "HypeKernels: fused_calls={fused_calls} fused_rows={fused_rows} "
+        "HyperKernels: fused_calls={fused_calls} fused_rows={fused_rows} "
         "solo_calls={solo_calls} fusion_errors={fusion_errors} "
         "max_group_rows={max_group_rows}".format(**stats)
     )

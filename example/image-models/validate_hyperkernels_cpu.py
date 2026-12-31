@@ -1,4 +1,4 @@
-"""Run the HypeKernels CPU suite in Modal against the PyPI release."""
+"""Run the HyperKernels CPU suite in Modal against the PyPI release."""
 
 import os
 import subprocess
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import modal
 
-AQUILES_VERSION = "0.9.5"
-TEST_FILE = Path(__file__).resolve().parents[2] / "test" / "test_hypekernels.py"
+AQUILES_VERSION = "0.9.6"
+TEST_FILE = Path(__file__).resolve().parents[2] / "test" / "test_hyperkernels.py"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -32,10 +32,10 @@ image = (
         "aiofiles",
         "rich",
     )
-    .add_local_file(str(TEST_FILE), "/opt/test_hypekernels.py")
+    .add_local_file(str(TEST_FILE), "/opt/test_hyperkernels.py")
 )
 
-app = modal.App("hypekernels-cpu-validation")
+app = modal.App("hyperkernels-cpu-validation")
 
 
 @app.function(image=image, timeout=900)
@@ -44,7 +44,7 @@ def run_tests() -> int:
     env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     env.setdefault("TOKENIZERS_PARALLELISM", "false")
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "/opt/test_hypekernels.py"],
+        [sys.executable, "-m", "pytest", "-q", "/opt/test_hyperkernels.py"],
         env=env,
     )
     return result.returncode

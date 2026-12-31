@@ -7,15 +7,15 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from .config import HypeKernelsConfig
-from .errors import HypeKernelsRequestCancelled, HypeKernelsUnavailable
+from .config import HyperKernelsConfig
+from .errors import HyperKernelsRequestCancelled, HyperKernelsUnavailable
 from .fusion import is_oom_error
-from .request import HypeKernelsRequest
+from .request import HyperKernelsRequest
 
 logger = logging.getLogger(__name__)
 
 
-class HypeKernelsBackend:
+class HyperKernelsBackend:
     """Execution backend contract implemented by the diffusers backend."""
 
     max_rows: int = 32
@@ -26,14 +26,14 @@ class HypeKernelsBackend:
     def close(self) -> None:  # pragma: no cover - interface
         raise NotImplementedError
 
-    def run(self, request: HypeKernelsRequest) -> List[Any]:  # pragma: no cover
+    def run(self, request: HyperKernelsRequest) -> List[Any]:  # pragma: no cover
         raise NotImplementedError
 
-    def format(self, request: HypeKernelsRequest, images: List[Any]) -> Any:
+    def format(self, request: HyperKernelsRequest, images: List[Any]) -> Any:
         return images
 
 
-class HypeKernelsScheduler:
+class HyperKernelsScheduler:
     """Admission scheduler and worker pool for continuous image batching.
 
     The scheduler owns the request queue and the worker threads that execute
@@ -45,8 +45,8 @@ class HypeKernelsScheduler:
 
     def __init__(
         self,
-        config: HypeKernelsConfig,
-        backend: HypeKernelsBackend,
+        config: HyperKernelsConfig,
+        backend: HyperKernelsBackend,
         execution_gate: Optional[Any] = None,
         serial_waiting_provider: Optional[Any] = None,
     ):
@@ -57,11 +57,11 @@ class HypeKernelsScheduler:
         self._started = False
         self._closed = False
         self._cv = threading.Condition()
-        self._waiting: List[HypeKernelsRequest] = []
+        self._waiting: List[HyperKernelsRequest] = []
         self._waiting_ids: set[str] = set()
-        self._active: Dict[str, HypeKernelsRequest] = {}
-        self._ids: Dict[str, HypeKernelsRequest] = {}
-        self._tasks: "queue.Queue[Optional[HypeKernelsRequest]]" = queue.Queue()
+        self._active: Dict[str, HyperKernelsRequest] = {}
+        self._ids: Dict[str, HyperKernelsRequest] = {}
+        self._tasks: "queue.Queue[Optional[HyperKernelsRequest]]" = queue.Queue()
         self._finished: List[Any] = []
         self._control_thread: Optional[threading.Thread] = None
         self._worker_threads: List[threading.Thread] = []
@@ -94,7 +94,7 @@ class HypeKernelsScheduler:
         if self._started:
             return
         if self._closed:
-            raise HypeKernelsUnavailable("HypeKernels scheduler is shut down")
+            raise HyperKernelsUnavailable("HyperKernels scheduler is shut down")
         self._backend.prepare()
         pool_size = int(
             getattr(self._backend, "pool_size", self._config.max_num_seqs)
@@ -105,14 +105,14 @@ class HypeKernelsScheduler:
         self._closed = False
         self._control_thread = threading.Thread(
             target=self._control_loop,
-            name="hypekernels-scheduler-control",
+            name="hyperkernels-scheduler-control",
             daemon=True,
         )
         self._control_thread.start()
         for index in range(self._max_seqs_current):
             thread = threading.Thread(
                 target=self._worker_loop,
-                name=f"hypekernels-worker-{index}",
+                name=f"hyperkernels-worker-{index}",
                 daemon=True,
             )
             thread.start()
@@ -161,7 +161,7 @@ class HypeKernelsScheduler:
             # to leave the runtime allocated than to pull it from under a
             # worker; the process is about to exit.
             logger.warning(
-                "HypeKernels workers did not stop within %.1fs; "
+                "HyperKernels workers did not stop within %.1fs; "
                 "skipping backend teardown to avoid use-after-close",
                 timeout,
             )
@@ -169,26 +169,26 @@ class HypeKernelsScheduler:
             try:
                 self._backend.close()
             except Exception:  # noqa: BLE001
-                logger.exception("Failed to close HypeKernels backend")
+                logger.exception("Failed to close HyperKernels backend")
         if self._gate_held:
             # The RLock must be released by the thread that acquired it (the
             # control thread); releasing it here would raise and mask the real
             # shutdown result.
             logger.warning(
-                "HypeKernels execution gate was still held after shutdown"
+                "HyperKernels execution gate was still held after shutdown"
             )
 
     # ------------------------------------------------------------------
     # Submission / cancellation (event-loop thread)
     # ------------------------------------------------------------------
-    async def submit(self, request: HypeKernelsRequest) -> Any:
+    async def submit(self, request: HyperKernelsRequest) -> Any:
         if not self.started:
-            raise HypeKernelsUnavailable("HypeKernels scheduler is not running")
+            raise HyperKernelsUnavailable("HyperKernels scheduler is not running")
         with self._cv:
             if self._closed or not self._started:
-                raise HypeKernelsUnavailable("HypeKernels scheduler is not running")
+                raise HyperKernelsUnavailable("HyperKernels scheduler is not running")
             if request.request_id in self._ids:
-                raise ValueError(f"Duplicate HypeKernels request id: {request.request_id}")
+                raise ValueError(f"Duplicate HyperKernels request id: {request.request_id}")
             self._ids[request.request_id] = request
             self._waiting.append(request)
             self._waiting_ids.add(request.request_id)
@@ -203,7 +203,7 @@ class HypeKernelsScheduler:
             raise
 
     def cancel(
-        self, request_id: str, *, owner: Optional[HypeKernelsRequest] = None
+        self, request_id: str, *, owner: Optional[HyperKernelsRequest] = None
     ) -> bool:
         with self._cv:
             request = self._ids.get(request_id)
@@ -217,11 +217,11 @@ class HypeKernelsScheduler:
             self._cv.notify_all()
         return True
 
-    def _remove_waiting_locked(self, request: HypeKernelsRequest) -> None:
+    def _remove_waiting_locked(self, request: HyperKernelsRequest) -> None:
         self._waiting = [item for item in self._waiting if item is not request]
         self._waiting_ids.discard(request.request_id)
 
-    def _pop_waiting_locked(self, index: int) -> HypeKernelsRequest:
+    def _pop_waiting_locked(self, index: int) -> HyperKernelsRequest:
         request = self._waiting.pop(index)
         self._waiting_ids.discard(request.request_id)
         return request
@@ -237,7 +237,7 @@ class HypeKernelsScheduler:
     # ------------------------------------------------------------------
     # Control thread
     # ------------------------------------------------------------------
-    def _fits_budget(self, request: HypeKernelsRequest) -> bool:
+    def _fits_budget(self, request: HyperKernelsRequest) -> bool:
         if (
             self._active_images + request.n > self._config.max_num_images
             or self._active_pixels + request.pixels > self._config.max_num_pixels
@@ -246,7 +246,7 @@ class HypeKernelsScheduler:
             return False
         return True
 
-    def _dispatch_locked(self, request: HypeKernelsRequest) -> None:
+    def _dispatch_locked(self, request: HyperKernelsRequest) -> None:
         request.started_at = time.monotonic()
         self._active[request.request_id] = request
         self._active_images += request.n
@@ -303,8 +303,8 @@ class HypeKernelsScheduler:
         try:
             self._control_loop_inner()
         except BaseException:  # noqa: BLE001 - never leave callers waiting
-            logger.exception("HypeKernels control loop failed")
-            self._fail_pending(RuntimeError("HypeKernels control loop failed"))
+            logger.exception("HyperKernels control loop failed")
+            self._fail_pending(RuntimeError("HyperKernels control loop failed"))
         finally:
             if self._gate_held and self._execution_gate is not None:
                 self._execution_gate.release()
@@ -323,7 +323,7 @@ class HypeKernelsScheduler:
 
     def _control_loop_inner(self) -> None:
         while True:
-            dispatch: List[HypeKernelsRequest] = []
+            dispatch: List[HyperKernelsRequest] = []
             acquire_gate = False
             release_gate = False
             to_resolve: List[Any] = []
@@ -437,7 +437,7 @@ class HypeKernelsScheduler:
             cancelled = False
             try:
                 images = self._backend.run(request)
-            except (HypeKernelsRequestCancelled, asyncio.CancelledError):
+            except (HyperKernelsRequestCancelled, asyncio.CancelledError):
                 cancelled = True
             except BaseException as exc:  # noqa: BLE001 - per-request isolation
                 error = exc
@@ -445,7 +445,7 @@ class HypeKernelsScheduler:
                     self._handle_oom(exc)
                 else:
                     logger.exception(
-                        "HypeKernels request %s failed", request.request_id
+                        "HyperKernels request %s failed", request.request_id
                     )
             if error is None and not cancelled and images is not None:
                 try:
@@ -463,7 +463,7 @@ class HypeKernelsScheduler:
             self.stats["oom_backoffs"] += 1
             reduced = self._max_seqs_current
         logger.warning(
-            "HypeKernels ran out of memory (%s); reduced concurrency to %d",
+            "HyperKernels ran out of memory (%s); reduced concurrency to %d",
             exc,
             reduced,
         )
@@ -480,7 +480,7 @@ class HypeKernelsScheduler:
     # ------------------------------------------------------------------
     def _resolve(
         self,
-        request: HypeKernelsRequest,
+        request: HyperKernelsRequest,
         *,
         result: Any = None,
         error: Optional[BaseException] = None,

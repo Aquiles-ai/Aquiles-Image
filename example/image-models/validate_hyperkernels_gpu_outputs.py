@@ -1,8 +1,8 @@
-"""GPU output comparison for HypeKernels vs legacy with SD3.5 Medium."""
+"""GPU output comparison for HyperKernels vs legacy with SD3.5 Medium."""
 
 import modal
 
-AQUILES_VERSION = "0.9.5"
+AQUILES_VERSION = "0.9.6"
 MODEL_NAME = "stabilityai/stable-diffusion-3.5-medium"
 
 aquiles_image = (
@@ -28,7 +28,7 @@ aquiles_image = (
 hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=True)
 aquiles_volume = modal.Volume.from_name("aquiles-cache", create_if_missing=True)
 
-app = modal.App("hypekernels-gpu-outputs")
+app = modal.App("hyperkernels-gpu-outputs")
 
 PROMPT = "A capybara holding a sign that reads Hello World"
 STEPS = 40
@@ -36,7 +36,7 @@ HEIGHT = 512
 WIDTH = 512
 GUIDANCE = 4.0
 SEEDS = (1234, 5678)
-OUTPUT_SUBDIR = "/images/hypekernels_eval_40steps"
+OUTPUT_SUBDIR = "/images/hyperkernels_eval_40steps"
 OUTPUT_DIR = f"/root/.local/share{OUTPUT_SUBDIR}"
 
 
@@ -67,9 +67,9 @@ def run_output_comparison():
     import torch
     from PIL import Image, ImageDraw, ImageFont
 
-    from aquilesimage.hypekernels import (
-        HypeKernelsConfig,
-        HypeKernelsEngine,
+    from aquilesimage.hyperkernels import (
+        HyperKernelsConfig,
+        HyperKernelsEngine,
         LaunchCapabilities,
     )
     from aquilesimage.pipelines.image.stable_diff_3_5.stable_diffusion_3_5 import (
@@ -88,7 +88,7 @@ def run_output_comparison():
         f"dtype={pipeline.transformer.dtype}"
     )
 
-    hconf = HypeKernelsConfig(
+    hconf = HyperKernelsConfig(
         enabled=True,
         max_num_seqs=2,
         max_num_images=4,
@@ -188,8 +188,8 @@ def run_output_comparison():
         torch.cuda.empty_cache()
 
         reset_peak()
-        engine = HypeKernelsEngine(
-            pipeline, wrapper.hypekernels_adapter(), hconf, launch=launch
+        engine = HyperKernelsEngine(
+            pipeline, wrapper.hyperkernels_adapter(), hconf, launch=launch
         )
         assert engine.available, f"engine unavailable: {engine.unavailable_reason}"
         bp = BatchPipeline(
@@ -197,7 +197,7 @@ def run_output_comparison():
             max_batch_size=2,
             batch_timeout=0.01,
             worker_sleep=0.001,
-            hypekernels_engine=engine,
+            hyperkernels_engine=engine,
         )
         await bp.start()
         assert engine.started is True
@@ -220,7 +220,7 @@ def run_output_comparison():
                 time.perf_counter() - started_at, 3
             )
             assert isinstance(hk_single, Image.Image), type(hk_single)
-            images["hypekernels_single_seed1234"] = hk_single
+            images["hyperkernels_single_seed1234"] = hk_single
             results["stats_after_single"] = engine.stats()
             vram["hk_single_cold"] = vram_snapshot()
 
@@ -253,7 +253,7 @@ def run_output_comparison():
             results["hk_fused_pair_s"] = round(time.perf_counter() - started_at, 3)
             for seed, image in zip(SEEDS, fused_results):
                 assert isinstance(image, Image.Image), type(image)
-                images[f"hypekernels_fused_seed{seed}"] = image
+                images[f"hyperkernels_fused_seed{seed}"] = image
             results["stats_after_fused_pair"] = engine.stats()
             vram["hk_fused_pair"] = vram_snapshot()
             gc.collect()
@@ -297,24 +297,24 @@ def run_output_comparison():
                 "allocated_gb"
             ],
         },
-        "hypekernels_config": dataclasses.asdict(hconf),
+        "hyperkernels_config": dataclasses.asdict(hconf),
         "timings_and_stats": results,
         "comparisons": {
             "hk_single_1234_vs_legacy_1234": compare(
-                images["hypekernels_single_seed1234"],
+                images["hyperkernels_single_seed1234"],
                 images["legacy_seed1234"],
             ),
             "hk_fused_1234_vs_legacy_1234": compare(
-                images["hypekernels_fused_seed1234"],
+                images["hyperkernels_fused_seed1234"],
                 images["legacy_seed1234"],
             ),
             "hk_fused_5678_vs_legacy_5678": compare(
-                images["hypekernels_fused_seed5678"],
+                images["hyperkernels_fused_seed5678"],
                 images["legacy_seed5678"],
             ),
             "hk_fused_1234_vs_hk_single_1234": compare(
-                images["hypekernels_fused_seed1234"],
-                images["hypekernels_single_seed1234"],
+                images["hyperkernels_fused_seed1234"],
+                images["hyperkernels_single_seed1234"],
             ),
             "legacy_1234_vs_legacy_5678": compare(
                 images["legacy_seed1234"], images["legacy_seed5678"]
@@ -339,16 +339,16 @@ def run_output_comparison():
         return panel
 
     diff_arr = np.abs(
-        np.asarray(images["hypekernels_fused_seed1234"].convert("RGB"), dtype=np.float32)
+        np.asarray(images["hyperkernels_fused_seed1234"].convert("RGB"), dtype=np.float32)
         - np.asarray(images["legacy_seed1234"].convert("RGB"), dtype=np.float32)
     )
     diff_image = Image.fromarray(np.clip(diff_arr * 8.0, 0, 255).astype(np.uint8))
     panels = [
         with_label(images["legacy_seed1234"], "legacy seed=1234"),
-        with_label(images["hypekernels_single_seed1234"], "HypeKernels single seed=1234"),
-        with_label(images["hypekernels_fused_seed1234"], "HypeKernels fused seed=1234"),
+        with_label(images["hyperkernels_single_seed1234"], "HyperKernels single seed=1234"),
+        with_label(images["hyperkernels_fused_seed1234"], "HyperKernels fused seed=1234"),
         with_label(images["legacy_seed5678"], "legacy seed=5678"),
-        with_label(images["hypekernels_fused_seed5678"], "HypeKernels fused seed=5678"),
+        with_label(images["hyperkernels_fused_seed5678"], "HyperKernels fused seed=5678"),
         with_label(diff_image, "abs diff x8: fused vs legacy (seed=1234)"),
     ]
     cols = 3

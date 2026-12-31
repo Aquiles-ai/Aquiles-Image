@@ -1,10 +1,10 @@
-"""GPU smoke/benchmark for HypeKernels + SD3.5 Medium in Modal."""
+"""GPU smoke/benchmark for HyperKernels + SD3.5 Medium in Modal."""
 
 import time
 
 import modal
 
-AQUILES_VERSION = "0.9.5"
+AQUILES_VERSION = "0.9.6"
 MODEL_NAME = "stabilityai/stable-diffusion-3.5-medium"
 
 aquiles_image = (
@@ -30,7 +30,7 @@ aquiles_image = (
 hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=True)
 aquiles_config_vol = modal.Volume.from_name("aquiles-cache", create_if_missing=True)
 
-app = modal.App("hypekernels-gpu-validation")
+app = modal.App("hyperkernels-gpu-validation")
 
 
 @app.function(
@@ -57,9 +57,9 @@ def run_gpu_validation():
     import torch
     from PIL import Image
 
-    from aquilesimage.hypekernels import (
-        HypeKernelsConfig,
-        HypeKernelsEngine,
+    from aquilesimage.hyperkernels import (
+        HyperKernelsConfig,
+        HyperKernelsEngine,
         LaunchCapabilities,
     )
     from aquilesimage.pipelines.image.stable_diff_3_5.stable_diffusion_3_5 import (
@@ -78,8 +78,8 @@ def run_gpu_validation():
         f"dtype={pipeline.transformer.dtype}"
     )
 
-    adapter = wrapper.hypekernels_adapter()
-    hconf = HypeKernelsConfig(
+    adapter = wrapper.hyperkernels_adapter()
+    hconf = HyperKernelsConfig(
         enabled=True,
         max_num_seqs=2,
         max_num_images=4,
@@ -94,7 +94,7 @@ def run_gpu_validation():
     launch = LaunchCapabilities(
         cpu_offload=False, load_lora=False, dist_inf=False, mode="eager"
     )
-    engine = HypeKernelsEngine(pipeline, adapter, hconf, launch=launch)
+    engine = HyperKernelsEngine(pipeline, adapter, hconf, launch=launch)
     assert engine.available, f"engine unavailable: {engine.unavailable_reason}"
 
     height = width = 512
@@ -146,7 +146,7 @@ def run_gpu_validation():
             max_batch_size=2,
             batch_timeout=0.01,
             worker_sleep=0.001,
-            hypekernels_engine=engine,
+            hyperkernels_engine=engine,
         )
         await bp.start()
         assert engine.started is True

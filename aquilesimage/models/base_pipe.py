@@ -18,8 +18,8 @@ class BasePipeline(ABC):
     def optimization(self):
         """Applies the optimizations specific to each pipeline."""
 
-    def hypekernels_adapter(self):
-        """Return an optional HypeKernels adapter when this pipeline opts in.
+    def hyperkernels_adapter(self):
+        """Return an optional HyperKernels adapter when this pipeline opts in.
 
         Pipelines that do not override this keep using the legacy batch path.
         """
